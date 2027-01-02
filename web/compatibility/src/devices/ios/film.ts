@@ -1,0 +1,87 @@
+// Films of the simulator's screen: simctl records the raw screen, ffmpeg makes it small (8 frames a
+// second, at most 1280 pixels) and upright. simctl keeps the portrait sensor's
+// pixels when the simulator is turned to landscape, as its screenshots do (frame.ts), so
+// such a film is turned a quarter counter-clockwise.
+import { spawn } from 'node:child_process';
+import { rename, rm } from 'node:fs/promises';
+import { checkpoint } from '../../core/lease.ts';
+import { run } from '../../core/process.ts';
+import { messageOf } from '../../errors.ts';
+import { ffmpegPath, needsTurn, recordingStays, smallFilm, videoSize } from '../../ffmpeg.ts';
+import { exited } from '../../time.ts';
+import type { Core, Film } from './session.ts';
+
+export function encodeArgs(raw: string, out: string, turn: boolean): string[] {
+	return ['-y', '-loglevel', 'error', '-i', raw, ...smallFilm(turn), out];
+}
+
+type View = { readonly core: Core };
+
+/** Starts recording the screen, once simctl says it records. */
+export async function filmStart(d: View, file: string) {
+	const { core } = d;
+	await filmStop(d);
+	const landscape = core.state.orientation === 'landscape';
+	// The name tells whoever makes it small later (report/trim.ts) that it may have to be turned.
+	const raw = `${file}${landscape ? '.landscape' : ''}.raw.mp4`;
+	checkpoint();
+	const child = spawn('xcrun', ['simctl', 'io', core.sim.udid, 'recordVideo', '--codec=h264', '--force', raw], { stdio: ['ignore', 'pipe', 'pipe'] });
+	const film: Film = { child, raw, out: file, landscape };
+	core.film = film;
+	const kill = () => child.kill('SIGKILL');
+	process.once('exit', kill);
+	child.once('exit', () => process.off('exit', kill));
+	let said = '';
+	await new Promise<void>((resolve, reject) => {
+		// simctl says when it records; one that says nothing is given ten seconds.
+		const timer = setTimeout(resolve, 10000);
+		const hear = (chunk: Buffer) => {
+			said = (said + chunk.toString()).slice(-4000);
+			if (/Recording started/i.test(said)) {
+				clearTimeout(timer);
+				resolve();
+			}
+		};
+		child.stdout?.on('data', hear);
+		child.stderr?.on('data', hear);
+		child.once('error', (error) => {
+			clearTimeout(timer);
+			if (core.film === film) core.film = undefined;
+			reject(error);
+		});
+		child.once('exit', (code) => {
+			clearTimeout(timer);
+			if (core.film === film) core.film = undefined;
+			reject(Error(`simctl stopped recording at once (${code}): ${said.slice(-500)}`));
+		});
+	});
+}
+
+/** Ends the recording and makes the film small and upright, unless the recording stays (`recordingStays`); a raw film is kept if that fails. */
+export async function filmStop(d: View) {
+	checkpoint();
+	const film = d.core.film;
+	d.core.film = undefined;
+	if (!film) return;
+	const { child } = film;
+	if (child.exitCode === null && child.signalCode === null) {
+		// simctl finishes the file on an interrupt.
+		child.kill('SIGINT');
+		await exited(child, 20000);
+	}
+	if (recordingStays()) return;
+	// Made beside the film's name, and given it only whole: an encoder stopped half way leaves no film
+	// that will not play, and the raw recording takes its place.
+	const making = `${film.out}.making.mp4`;
+	try {
+		// Asked about a film and given none to make, ffmpeg says its size and ends with 1.
+		const size = videoSize((await run(ffmpegPath(), ['-hide_banner', '-i', film.raw], { limit: 60_000, accept: [1] })).stderr);
+		await run(ffmpegPath(), encodeArgs(film.raw, making, needsTurn(size, film.landscape)), { limit: 15 * 60_000 });
+		await rename(making, film.out);
+		await rm(film.raw, { force: true });
+	} catch (error) {
+		await rm(making, { force: true }).catch(() => {});
+		await rename(film.raw, film.out).catch(() => {});
+		throw Error(`The film was kept as simctl recorded it: ${messageOf(error)}`);
+	}
+}

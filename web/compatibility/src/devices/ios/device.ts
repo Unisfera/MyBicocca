@@ -1,0 +1,837 @@
+// Safari, Firefox for iOS and the in-app test apps on one iOS simulator, through one XCUITest session.
+// Pages are reached through Appium's web context: `call` runs `window.__ci[name](...)` with WebDriver
+// execute there. Presses, typing and swipes are native, in points, through XCUITest; a press is
+// proven by the marker pixels the page paints, found in a simctl screenshot (devices/native.ts),
+// looked for first where the calibration predicts the control.
+//
+// Leases (devices/lease.ts): every scenario drives its own IosDevice view of the one session. Every
+// command it has sent is asked for first (`checkpoint`): the driver's, simctl's, and the host's on the
+// simulator's files (plists, databases, web clips), closing, films and liveness checks included. An
+// abandoned scenario stops at its next command: it cannot switch the context, end the next
+// scenario's film or session, press Home, or touch the page the next scenario uses.
+//
+// What is set is proven: settings are read back in the page (settings.ts), bar positions are read
+// back from the browser's plist and measured on the screen (bars.ts), window modes are measured
+// (windows.ts), typed text is read back. Anything not as asked for throws. The page gets only the
+// fixed scripts of scripts.ts; films are film.ts's.
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { timed, wait as delay, writeTiming } from './timing.ts';
+import { checkpoint, lease as leased } from '../../core/lease.ts';
+import { keepsKeyboardMark } from '../../config/ios.ts';
+import type { Screen } from '../../config/schema.ts';
+import type { ScenarioEvent } from '../../contracts/outcome.ts';
+import { machineWork } from '../../core/errors.ts';
+import { messageOf } from '../../errors.ts';
+import type { Band, Rect, Viewport } from '../../page/contract.ts';
+import type { Inspected } from '../../page/inspect.ts';
+import type { PageApi } from '../../page/index.ts';
+import type { Site } from '../../site/contract.ts';
+import { Abandoned, DeviceDied, type CallOptions, type Device, type DeviceInfo, type Point } from '../device.ts';
+import { lease } from '../lease.ts';
+import type { Markers } from '../picture/markers.ts';
+import { bandAboveFormBar, bandOnScreen, look, mark } from './marks.ts';
+import { barsKeyboard, driverSeesKeys, keyboardEvidence, focus, hideKeyboard, keyboardMinimized, keyboardShown, keysAway, keysUp, openWithoutMark, pageHasKeys, raiseKeys } from './keyboard.ts';
+import { answer, covers, inSight, refuseCamera, uncover, windows } from './covers.ts';
+import { contexts, fresh, inspectorEvidence, keepPage, listed, toNative, toWeb } from './contexts.ts';
+import { onScreen, pagePlace, screenshot } from './pictures.ts';
+import { press } from './press.ts';
+import { openBlank, openFirefox, prepare, reopenNow, restart } from './starts.ts';
+import { calibrate, frame, mapping, mappingKey, pixelScale, screenPoints } from './screen.ts';
+import type { View } from './view.ts';
+import { browserPage, Core, describe, show, type Chooser } from './session.ts';
+import { fold, place } from './bars.ts';
+import { WEBVIEW_TIMEOUT } from './capabilities.ts';
+import { filmStart, filmStop } from './film.ts';
+import { readLoadOff } from './loadOff.ts';
+import { toPoints, type Mapping } from './geometry.ts';
+import { checked } from './lease.ts';
+import { askStill, STILL_ASK_MS, touchBounded } from './touchBound.ts';
+import { Timeout, within } from '../../time.ts';
+import { ownLines, saidAbout, takeOwn } from './ownScripts.ts';
+import { PageError, died, lostContext, type WebContext } from './popups.ts';
+import { collectCrashes, gpuCrashSince, provisioned, type Provisioned } from './provision.ts';
+import { DOC, FOCUSED_VALUE, inOpened, LANDSCAPE, POLL, SEES, START, VIEWPORT, type Answer, type Doc, type Sees } from './scripts.ts';
+import { change, hostZone, restore } from './settings.ts';
+import { run, simctl, until } from './shell.ts';
+import * as ui from './ui.ts';
+import { isTablet, parseVersion, windowModes, type IosTarget } from './versions.ts';
+import { closeTabs, installWebApp, openedTab, resize, setWindow } from './windows.ts';
+
+export interface LaunchOptions {
+	/** The site: its blank page is where the browser starts and every scenario begins. */
+	site: Pick<Site, 'url'>;
+	/** This configuration's results folder: the Appium log, crash evidence. */
+	results: string;
+	/** What provisioning made; read from the environment src/cli/run.ts sets when absent. */
+	provisioned?: Provisioned;
+}
+
+/** How often a command looks for a crash of the GPU stand-in while it waits. */
+const GPU_POLL_MS = 10000;
+/** Commands that run while the crash is known and its evidence collected: not cut short by it. */
+const GPU_UNWATCHED = new Set(['restart', 'close', 'crashes', 'alive']);
+/**
+ * How long a script in the page may take, in ms. The page's functions answer at once or are asked again, and the
+ * slowest answer in CI run 52878852159 took 34 s; the ones that hung took 540, 732 and 818 s, up to the scenario's end.
+ */
+export const SCRIPT_LIMIT = 120_000;
+export { Mappings } from './session.ts';
+
+export async function launch(target: IosTarget, screen: Screen, options: LaunchOptions): Promise<Device> {
+	const sim = options.provisioned ?? provisioned();
+	await mkdir(options.results, { recursive: true });
+	const core = new Core(target, screen, sim, options.site.url('demo', '__ci/blank'), options.results);
+	const info = await describe(core);
+	core.page = browserPage(target);
+	// The main page is the browser's page that is not a tab the page opened.
+	const device = new IosDevice(core, info, (c) => core.page(c) && !core.extra.has(c.id), core.bundle);
+	try {
+		await core.session();
+		await show(core);
+		if (target.browser === 'firefox') await device.openFirefox();
+		await device.reset();
+		core.pageTimeZone = (await device.sees()).timeZone;
+		await device.prepare();
+	} catch (error) {
+		await device.close().catch(() => {});
+		throw error;
+	}
+	return device;
+}
+
+export class IosDevice implements Device, View {
+	/** The document whose screen stayed one colour through a whole wait before the placing marks (pagePlace). */
+	stayedBlank?: string;
+	readonly info: DeviceInfo;
+	readonly orientation: NonNullable<Device['orientation']>;
+	readonly keyboard: NonNullable<Device['keyboard']>;
+	readonly bars: NonNullable<Device['bars']>;
+	readonly popups: NonNullable<Device['popups']>;
+	readonly film?: NonNullable<Device['film']>;
+	readonly apply: NonNullable<Device['apply']>;
+	readonly windowing?: Device['windowing'];
+	readonly window?: Device['window'];
+	readonly install?: Device['install'];
+	readonly leaveVideo?: Device['leaveVideo'];
+	readonly surroundings: NonNullable<Device['surroundings']>;
+	readonly opened: NonNullable<Device['opened']>;
+	readonly collectCrashes: NonNullable<Device['collectCrashes']>;
+	readonly ownErrors: Device['ownErrors'];
+	readonly openUnmarked: Device['openUnmarked'];
+	/** What the device did of its own during the scenario, for its report (Device.actionNotes). */
+	readonly acted: string[] = [];
+	/** Of these, what the report counts (Device.events). */
+	readonly happened: ScenarioEvent[] = [];
+	private calls = 0;
+	readonly core: Core;
+	/** The web view this device drives, where it is a tab the page opened (windows.ts): a tab may close itself. */
+	tab?: string;
+	tabGoneSince?: number;
+	readonly chooser: Chooser;
+	/** The app whose death is DeviceDied: the browser; undefined for an installed web app. */
+	readonly app?: string;
+	private readonly onClose?: () => Promise<void>;
+	/** The driver as this view's lease sees it. */
+	readonly driver: WebdriverIO.Browser;
+	readonly native: ui.Native;
+	/** Whether this is the tab the page opened, read from the page that opened it (`throughOpener`). */
+	readonly through: boolean;
+
+	constructor(core: Core, info: DeviceInfo, chooser: Chooser, app?: string, onClose?: () => Promise<void>, through = false) {
+		this.through = through;
+		this.core = core;
+		this.info = info;
+		this.chooser = chooser;
+		this.app = app;
+		this.onClose = onClose;
+		// Each touch given up after a minute without an answer, the simulator's own screenshot then telling
+		// whether the simulator stood still (touchBound.ts); kept in the results as the last one asked for.
+		const stillShot = () => run('xcrun', ['simctl', 'io', core.sim.udid, 'screenshot', join(core.results, 'still-check.png')], { timeout: STILL_ASK_MS + 5000 });
+		this.driver = touchBounded(checked(() => core.browser), () => askStill(stillShot));
+		const driver = this.driver;
+		this.native = {
+			get browser() {
+				return driver;
+			},
+			bundle: core.bundle,
+			native: () => this.toNative(),
+			window: async () => (await this.screenPoints()).screen
+		};
+		this.orientation = {
+			get: () => this.guard('orientation', () => this.readOrientation()),
+			set: (to) => this.guard('orientation', () => this.turn(to))
+		};
+		this.keyboard = {
+			shown: () => this.guard('keyboard', () => this.keyboardShown()),
+			hide: () => this.guard('keyboard', () => this.hideKeyboard()),
+			...(isTablet(core.target) && {
+				raise: () => this.guard('keyboard', () => this.raiseKeys()),
+				minimized: () => this.guard('keyboard', () => this.keyboardMinimized())
+			})
+		};
+		if (keepsKeyboardMark(core.target)) this.openUnmarked = (url) => this.guard('open unmarked', () => this.openWithoutMark(url));
+		if (core.target.family === 'phone') this.leaveVideo = () => this.guard('leave the video', () => ui.leaveVideo(this.native));
+		const movable = core.target.browser === 'safari' || core.target.browser === 'firefox';
+		this.bars = {
+			measure: () => this.guard('bars', async () => this.inPixels((await this.screenPoints()).bars)),
+			fold: (check?: boolean) => this.guard('bars', () => fold(this, check)),
+			...(movable
+				? {
+						place: (where: 'top' | 'bottom' | 'compact') =>
+							this.guard('bars', async () => {
+								const was = core.state.bars ?? core.baseline().bars;
+								await place(this, where);
+								core.firstTap.placed(was, where);
+							})
+					}
+				: {})
+		};
+		this.surroundings = () =>
+			this.guard('surroundings', async () => {
+				const { bars, controls } = await this.screenPoints();
+				return { height: bars.top + bars.bottom, controls };
+			});
+		this.popups = {
+			answer: () => this.guard('popups', () => this.answer()),
+			windows: () => this.guard('popups', () => this.windows()),
+			// Safari has the camera refused beforehand (`prepare`); for its in-app sheet and for Firefox nothing is written.
+			...((core.target.browser === 'sfsafariviewcontroller' || core.target.browser === 'firefox') && { refuseCamera: () => this.guard('popups', () => this.refuseCamera()) })
+		};
+		// No film on iOS 27: recording the screen is load a hosted Mac on the xcode-27 image does not have
+		// to spare (loadOff.ts). The pictures at a failure stay.
+		if (parseVersion(core.sim.version).major < 27)
+			this.film = {
+				start: (file) => this.guard('film', () => timed('film', () => filmStart(this, file))),
+				stop: () => this.guard('film', () => timed('film', () => filmStop(this)))
+			};
+		this.apply = (settings) => this.guard('apply', () => change(this, settings));
+		const major = parseVersion(core.sim.version).major;
+		if (isTablet(core.target)) {
+			const modes = windowModes(core.sim.version, core.target.device);
+			this.windowing = { modes, set: (mode) => this.guard('windowing', () => setWindow(this, mode)) };
+			if (major >= 26)
+				this.window = {
+					resize: (width, height, ratio) => this.guard('window', () => resize(this, width, height, ratio)),
+					// What is asked for: where the system stops is measured, and logged (windowSize.ts).
+					min: { width: 320, height: 320 },
+					emulated: false
+				};
+		}
+		this.opened = (expect) => this.guard('opened', () => openedTab(this, expect));
+		// What Safari, WebKit and the GPU stand-in left since the last collection.
+		this.collectCrashes = (dir) =>
+			this.guard('crashes', async () => {
+				try {
+					await collectCrashes(core.sim.udid, dir, core.since);
+				} finally {
+					core.since = new Date();
+				}
+			});
+		// The browser's console since it was last asked. A line the web inspector has not passed on yet is waited for.
+		this.ownErrors = (errors) =>
+			this.guard('ownErrors', async () => {
+				const logs = this.driver as unknown as { getLogs(type: string): Promise<{ message?: unknown; timestamp?: unknown }[]> };
+				const entries = await logs.getLogs('safariConsole');
+				const lines = ownLines(entries, major);
+				const names = takeOwn(errors, lines);
+				if (!names.every(Boolean)) {
+					await delay(1000);
+					const later = await logs.getLogs('safariConsole');
+					entries.push(...later);
+					lines.push(...ownLines(later, major));
+					// Only those still without a name: a line already taken is gone from the list.
+					errors.forEach((error, i) => (names[i] ??= takeOwn([error], lines, errors)[0]));
+				}
+				return names.map((own, i) => (own ? { own } : { said: saidAbout(errors[i]!, entries) }));
+			});
+		if (core.target.browser === 'safari' && major >= 26 && !onClose) this.install = (url) => this.guard('install', () => installWebApp(this, url));
+	}
+
+	/** Another view of the same session, with its own lease. */
+	private view() {
+		const view = new IosDevice(this.core, this.info, this.chooser, this.app, this.onClose, this.through);
+		view.tab = this.tab;
+		return view;
+	}
+
+	/**
+	 * A device for another web view of the same session (a tab the page opened, an installed web
+	 * app), under this view's lease.
+	 */
+	sibling(info: DeviceInfo, chooser: Chooser, app: string | undefined, onClose: () => Promise<void>) {
+		return new IosDevice(this.core, info, chooser, app, onClose);
+	}
+
+	/**
+	 * A device for the tab the page opened, where the web inspector does not list it: its scripts run in
+	 * the window the page got for it (`KEEP_OPENED`), from the page's own context. Marks, taps and keys
+	 * are the screen's, as for any page, and the screen shows the tab.
+	 */
+	throughOpener(onClose: () => Promise<void>) {
+		return new IosDevice(this.core, { ...this.info }, this.chooser, this.app, onClose, true);
+	}
+
+	/**
+	 * Safari on iOS 17 never lists a tab its page opens while it runs (rented Mac, 25 Dec 2026, 17.5: every
+	 * sign-in on iPhone and iPad; not after 60 s, nor over a second connection, the tab on the screen).
+	 */
+	get losesTabs() {
+		return this.core.target.browser === 'safari' && parseVersion(this.core.sim.version).major === 17;
+	}
+
+	// ---- Commands, contexts and death -----------------------------------------------------------
+
+	/** Checks the lease; errors that say the browser or driver is gone become DeviceDied. */
+	async guard<T>(what: string, work: () => Promise<T>): Promise<T> {
+		checkpoint();
+		const watch = GPU_UNWATCHED.has(what) ? undefined : this.gpuWatch(what);
+		try {
+			return await machineWork(() => (watch ? Promise.race([work(), watch.crashed]) : work()));
+		} catch (error) {
+			if (error instanceof DeviceDied || error instanceof Abandoned || !died(error)) throw error;
+			throw new DeviceDied(`${what}: ${messageOf(error)}`, { cause: error });
+		} finally {
+			watch?.stop();
+		}
+	}
+
+	/**
+	 * Rejects with DeviceDied once the simulator's GPU stand-in or WebKit's GPU process left a crash
+	 * report since the browser's evidence was last collected: the command waiting on the page then
+	 * ends within seconds, and the browser is restarted, where it waited for the scenario's 15 minutes.
+	 */
+	private gpuWatch(what: string) {
+		const over = new AbortController();
+		const { signal } = over;
+		const crashed = (async (): Promise<never> => {
+			for (;;) {
+				// Beside the work it watches: not one of the suite's waits.
+				await sleep(GPU_POLL_MS, undefined, { signal });
+				const report = await gpuCrashSince(this.core.since);
+				if (report && !signal.aborted) throw new DeviceDied(`${what}: the simulator's GPU stand-in crashed (${report}): the page cannot draw or answer`);
+			}
+		})();
+		crashed.catch(() => {});
+		return { crashed, stop: () => over.abort() };
+	}
+
+	/** simctl for this simulator, after the lease is checked. */
+	sim() {
+		checkpoint();
+		return simctl(this.core.sim.udid);
+	}
+
+	toNative() {
+		return toNative(this);
+	}
+
+	contexts(): Promise<WebContext[]> {
+		return contexts(this);
+	}
+
+	/**
+	 * Switches to this device's web view, waiting for the inspector to list it (cold starts take
+	 * minutes). A browser that is not running, or a page that never comes back, is DeviceDied. A tab the
+	 * page opened that is listed no more while its opener is has closed, which is said within a second: the
+	 * sign-in's closes itself, on iOS 15.5 before the press in it was asked for its click, and was waited for
+	 * for ten minutes with Safari taken for dead (rented Mac, 26 Dec 2026, an iPhone and an iPad).
+	 */
+	toWeb(timeout = WEBVIEW_TIMEOUT, quiet = false): Promise<void> {
+		return toWeb(this, timeout, quiet);
+	}
+
+	listed(timeout: number): Promise<boolean> {
+		return listed(this, timeout);
+	}
+
+	keepPage(context: string, timeout: number): Promise<void> {
+		return keepPage(this, context, timeout);
+	}
+
+	inspectorEvidence() {
+		return inspectorEvidence(this);
+	}
+
+	private fresh() {
+		return fresh(this);
+	}
+
+	/**
+	 * Runs in the web context. Work that only reads (`rerun`) is run again in the page found anew when
+	 * the old one went away; other work runs once, in a context checked just before.
+	 */
+	async inWeb<T>(work: () => Promise<T>, rerun: boolean): Promise<T> {
+		await this.toWeb();
+		if (!rerun) await this.fresh();
+		try {
+			return await work();
+		} catch (error) {
+			if (!rerun || !lostContext(error)) throw error;
+			this.core.context = undefined;
+			await this.toWeb();
+			return work();
+		}
+	}
+
+	/** A script that has no answer in `SCRIPT_LIMIT` is not run again: the driver, which takes one command at a time, still waits for it. */
+	script<T>(source: string, rerun: boolean, ...args: unknown[]): Promise<T> {
+		return this.scriptWithin(SCRIPT_LIMIT, source, rerun, ...args);
+	}
+
+	private scriptWithin<T>(limit: number, source: string, rerun: boolean, ...args: unknown[]): Promise<T> {
+		const run = this.through ? inOpened(source) : source;
+		// The page's own functions are called by an id and their name.
+		const what = typeof args[1] === 'string' ? `"${args[1]}"` : 'a script';
+		return this.inWeb(
+			() =>
+				within(() => this.driver.execute(run, ...args) as Promise<T>, limit, what).catch((error: unknown) => {
+					if (!(error instanceof Timeout)) throw error;
+					throw new DeviceDied(`The page gave no answer to ${what} in ${limit / 1000} s: the page, its browser or the web inspector stands still`, { cause: error });
+				}),
+			rerun
+		);
+	}
+
+	doc() {
+		return this.script<Doc>(DOC, true);
+	}
+
+	viewport() {
+		return this.script<Viewport>(VIEWPORT, true);
+	}
+
+	async ready(timeout = 60000) {
+		await until('the document to be interactive', timeout, async () => /interactive|complete/.test((await this.doc()).ready), 250);
+	}
+
+	// ---- The page ---------------------------------------------------------------------------------
+
+	/** Navigates, then waits for the next document: a new one, or the same one at a new address. */
+	async navigate(what: string, act: () => Promise<void>, to?: string) {
+		// The driver would take the page that opened it there instead.
+		if (this.through) throw Error(`${what}: the web inspector does not list this tab, and the driver has no hold of it`);
+		await this.snapshot();
+		const before = await this.doc();
+		if (to) this.core.expected = to;
+		await this.inWeb(act, false);
+		let now = before;
+		await until(
+			`a new document after ${what}`,
+			60000,
+			async () => {
+				now = await this.doc();
+				return (now.token !== before.token || now.url !== before.url) && /interactive|complete/.test(now.ready);
+			},
+			200
+		);
+		this.core.expected = now.url;
+	}
+
+	open(url: string) {
+		return this.guard('open', async () => {
+			await this.navigate(`opening ${url}`, () => this.driver.navigateTo(url), url);
+		});
+	}
+
+	back() {
+		return this.guard('back', () => this.navigate('going back', () => this.driver.back()));
+	}
+
+	forward() {
+		return this.guard('forward', () => this.navigate('going forward', () => this.driver.forward()));
+	}
+
+	reload() {
+		return this.guard('reload', () => this.navigate('reloading', () => this.driver.refresh()));
+	}
+
+	call<K extends keyof PageApi>(name: K, args: Parameters<PageApi[K]>, options: CallOptions = {}): Promise<Awaited<ReturnType<PageApi[K]>>> {
+		return this.guard(`call ${String(name)}`, async () => {
+			const timeout = options.timeout ?? 30000;
+			const end = Date.now() + timeout;
+			const late = () => Error(`${String(name)} did not answer within ${Math.round(timeout / 1000)} s`);
+			for (;;) {
+				const id = `c${++this.calls}`;
+				let answer: Answer;
+				try {
+					// One the caller gives longer than any script has may take that long.
+					answer = await this.scriptWithin<Answer>(Math.max(SCRIPT_LIMIT, timeout), START, !!options.again, id, name, args);
+					while (answer.pending) {
+						if (Date.now() > end) throw late();
+						await delay(100);
+						answer = await this.scriptWithin<Answer>(Math.max(SCRIPT_LIMIT, timeout), POLL, true, id);
+					}
+				} catch (error) {
+					// A navigation can take the script's document away mid-command: asked again only when allowed.
+					if (!options.again || error instanceof Abandoned || error instanceof DeviceDied || died(error) || Date.now() > end) throw error;
+					await delay(250);
+					continue;
+				}
+				if (answer.missing || answer.gone) {
+					if (answer.gone && !options.again) throw Error(`The document unloaded during ${String(name)}`);
+					// No bundle yet: the next document is still loading.
+					if (Date.now() > end) throw answer.missing ? Error(`The page has no window.__ci.${String(name)}`) : late();
+					await delay(250);
+					continue;
+				}
+				if (answer.error !== undefined) throw new PageError(`${String(name)} threw in the page: ${answer.error}`);
+				if (name === 'inspect') return (await this.onScreen(args[0] as string | undefined, answer.value as Inspected)) as never;
+				return answer.value as never;
+			}
+		});
+	}
+
+	private onScreen(selector: string | undefined, found: Inspected): Promise<Inspected> {
+		return onScreen(this, selector, found);
+	}
+
+	// ---- The screen -------------------------------------------------------------------------------
+
+	frame(): ReturnType<View['frame']> {
+		return frame(this);
+	}
+
+	pixelScale(): Promise<number> {
+		return pixelScale(this);
+	}
+
+	screenPoints(): ReturnType<View['screenPoints']> {
+		return screenPoints(this);
+	}
+
+	private inPixels(bars: { top: number; bottom: number }) {
+		const scale = this.core.scale ?? 1;
+		return { top: Math.round(bars.top * scale), bottom: Math.round(bars.bottom * scale) };
+	}
+
+	mappingKey(viewport: Viewport) {
+		return mappingKey(this, viewport);
+	}
+
+	private calibrate(): Promise<void> {
+		return calibrate(this);
+	}
+
+	mapping(viewport: Viewport): Promise<Mapping | undefined> {
+		return mapping(this, viewport);
+	}
+
+	// ---- Native input ----------------------------------------------------------------------------
+
+	mark(what: { css: string; text?: string }): Promise<{ at: Point; scale: number; reach: number }> {
+		return mark(this, what);
+	}
+
+	look(before: { rect: Rect; viewport: Viewport }, map: Mapping | undefined, band?: Band): Promise<{ result: Markers; scale: number; across: number }> {
+		return look(this, before, map, band);
+	}
+
+	bandOnScreen(): Promise<Band | undefined> {
+		return bandOnScreen(this);
+	}
+
+	locate(what: { css: string; text?: string }) {
+		return this.guard('locate', async () => (await this.mark(what)).at);
+	}
+
+	bandAboveFormBar(): Promise<Band | undefined> {
+		return bandAboveFormBar(this);
+	}
+
+	/** Said with the start: on iOS 27, that it is not filmed, and what was taken off the machine (loadOff.ts). */
+	startNotes() {
+		return [
+			...(this.film ? [] : ['No film on iOS 27: recording the screen is load a hosted Mac of the xcode-27 image cannot spare; the pictures at a failure stay']),
+			...readLoadOff(this.core.target.id)
+		];
+	}
+
+	actionNotes() {
+		return this.acted.splice(0);
+	}
+
+	events() {
+		return this.happened.splice(0);
+	}
+
+	press(what: { css: string; text?: string }): Promise<void> {
+		return press(this, what);
+	}
+
+	fill(what: { css: string }, text: string) {
+		return this.guard('fill', async () => {
+			await this.press(what);
+			await this.keysUp(what.css);
+			// The field the keyboard types into; Safari on iPadOS 27 marks none, and the keys then go to
+			// whatever has the focus, as a keyboard's would.
+			const [field] = await ui.find(this.native, '-ios predicate string', 'hasKeyboardFocus == true');
+			if (field) {
+				await this.driver.elementClear(field);
+				await this.driver.elementSendKeys(field, text);
+			} else {
+				checkpoint();
+				const answer = await fetch(`${this.core.appium.url}/session/${this.driver.sessionId}/keys`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ value: [...text] })
+				});
+				if (!answer.ok) throw Error(`No key reached ${what.css}: ${await answer.text()}`);
+			}
+			// What the page has is what counts, once it has it: on a slow machine the last five of six letters
+			// came after the driver had said it was done, and "O" was read for "Orario" (CI run 51976516744,
+			// iOS 26.5); on an iPad with iOS 18.6 the last 25 of 26 letters took more than 4 seconds. Only what
+			// is still missing its end is waited for: a letter lost, doubled or out of place fails at once.
+			const typed = Date.now();
+			let value: string | null, first: string | null | undefined;
+			do {
+				await delay(500);
+				value = await this.script<string | null>(FOCUSED_VALUE, true);
+				first ??= value;
+				// Until its next letter comes, a space at the end of a rich text is one that does not break.
+			} while (value !== text && value !== null && text.startsWith(value.replace(/\u00a0$/, ' ')) && Date.now() - typed < 10_000);
+			if (value !== text) throw Error(`${what.css} holds ${JSON.stringify(value)} after typing ${JSON.stringify(text)}`);
+			if (first !== text) {
+				const ms = Date.now() - typed;
+				this.acted.push(`late word: ${what.css} held ${JSON.stringify(first)} at first, all of ${JSON.stringify(text)} ${ms} ms after it was typed`);
+				this.happened.push({ event: 'late-word', ms });
+			}
+		});
+	}
+
+	swipe(from: Point, to: Point, ms = 300) {
+		return this.guard('swipe', async () => {
+			const scale = await this.pixelScale();
+			await ui.flick(this.native, toPoints(from, scale), toPoints(to, scale), ms);
+			this.core.mappings.clear();
+			await delay(800);
+		});
+	}
+
+	screenshot(of: 'viewport' | 'screen'): Promise<Buffer> {
+		return screenshot(this, of);
+	}
+
+	pagePlace(): ReturnType<NonNullable<Device['pagePlace']>> {
+		return pagePlace(this);
+	}
+
+	// ---- Turning, keyboard, bars, popups ---------------------------------------------------------
+
+	async readOrientation(): Promise<'portrait' | 'landscape'> {
+		return /LANDSCAPE/i.test(await this.driver.getOrientation()) ? 'landscape' : 'portrait';
+	}
+
+	/** Also for the windows (windows.ts), whose touches need an upright screen. */
+	async turn(to: 'portrait' | 'landscape') {
+		const { core } = this;
+		core.state.orientation = to;
+		core.mappings.clear();
+		try {
+			await this.driver.setOrientation(to === 'landscape' ? 'LANDSCAPE' : 'PORTRAIT');
+		} catch (error) {
+			// WDA can report a failed turn before UIKit updates; the screen and the page decide below.
+			if (!/Unable To Rotate Device/i.test(String(error))) throw error;
+		}
+		await until(`the device to turn ${to}`, 30000, async () => {
+			if ((await this.readOrientation()) !== to) return false;
+			// Half of a screen on its side is higher than wide: such a window says nothing of the turn.
+			if (core.state.window !== 'full') return true;
+			return (await this.script<boolean>(LANDSCAPE, true)) === (to === 'landscape');
+		});
+		await delay(500);
+	}
+
+	keyboardShown(): Promise<boolean> {
+		return keyboardShown(this);
+	}
+
+	keyboardMinimized(): Promise<boolean> {
+		return keyboardMinimized(this);
+	}
+
+	private openBlank(): Promise<void> {
+		return openBlank(this);
+	}
+
+	private openWithoutMark(url: string) {
+		return openWithoutMark(this, url);
+	}
+
+	driverSeesKeys(): Promise<boolean> {
+		return driverSeesKeys(this);
+	}
+
+	pageHasKeys(): Promise<boolean> {
+		return pageHasKeys(this);
+	}
+
+	private keysUp(css: string) {
+		return keysUp(this, css);
+	}
+
+	raiseKeys(steps: string[] = []): Promise<string | undefined> {
+		return raiseKeys(this, steps);
+	}
+
+	barsKeyboard(): Promise<{ id: string; label: string } | undefined> {
+		return barsKeyboard(this);
+	}
+
+	keyboardEvidence(css: string) {
+		return keyboardEvidence(this, css);
+	}
+
+	hideKeyboard(): Promise<void> {
+		return hideKeyboard(this);
+	}
+
+	focus(): Promise<string> {
+		return focus(this);
+	}
+
+	private keysAway() {
+		return keysAway(this);
+	}
+
+	inSight() {
+		return inSight(this);
+	}
+
+	prepare(): Promise<void> {
+		return prepare(this);
+	}
+
+	answer(): Promise<string[]> {
+		return answer(this);
+	}
+
+	private refuseCamera(): Promise<boolean> {
+		return refuseCamera(this);
+	}
+
+	private windows(): Promise<string[]> {
+		return windows(this);
+	}
+
+	covers(): Promise<string[]> {
+		return covers(this);
+	}
+
+	private uncover(): Promise<string[]> {
+		return uncover(this);
+	}
+
+	// ---- Settings ---------------------------------------------------------------------------------
+
+	async sees() {
+		return this.script<Sees>(SEES, true);
+	}
+
+	// ---- Windows of the iPad ---------------------------------------------------------------------
+
+	// ---- Tabs the page opens ----------------------------------------------------------------------
+
+	/** The web views there now: what a tab opened by the next action is told apart from. */
+	async snapshot() {
+		this.core.before = new Set((await this.contexts()).map((c) => c.id));
+	}
+
+	// ---- Installed web app (iOS 26 and later) ----------------------------------------------------
+
+	// ---- Lifecycle --------------------------------------------------------------------------------
+
+	reset() {
+		return this.guard('reset', async () => {
+			const { core } = this;
+			// What the scenario before took, by kind of work (timing.ts).
+			await writeTiming(core.results);
+			// A scenario that ended in failure may have left something of the browser's own over the page:
+			// closed first, so that one mistake costs one scenario, not every later one.
+			const left = core.formLeft || core.clear ? [] : await this.uncover();
+			core.clear = false;
+			if (core.formLeft) {
+				console.log('The form of Add to Home Screen was left: the browser starts again');
+				await this.reopenNow(core.blank);
+				core.formLeft = false;
+			}
+			if (left.length) console.log(`Over the page as the scenario began, closed: ${left.join('; ')}`);
+			if (core.installed && core.installed !== this) await core.installed.close();
+			if (this.windowing && core.state.window !== 'full') await setWindow(this, 'full');
+			await restore(this);
+			const turned = core.screen.turned ? 'landscape' : 'portrait';
+			if ((await this.readOrientation()) !== turned || core.state.orientation !== turned) await this.turn(turned);
+			await this.keysAway();
+			await closeTabs(this);
+			await this.openBlank();
+			// Without it presses start from an estimate; the markers still decide.
+			await this.calibrate().catch((error: Error) => {
+				if (error instanceof Abandoned || error instanceof DeviceDied) throw error;
+				console.warn(`No calibration: ${error.message}`);
+			});
+		});
+	}
+
+	lease() {
+		return lease(this.view());
+	}
+
+	/** Quickly, through a lease of its own, abandoned when the answer is late: nothing keeps running. */
+	async alive() {
+		checkpoint();
+		const probe = leased(this.view());
+		let timer: NodeJS.Timeout | undefined;
+		try {
+			return await Promise.race([
+				probe.view.script<number>('return 1', true).then(
+					(one) => one === 1,
+					() => false
+				),
+				new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), 15000)))
+			]);
+		} finally {
+			clearTimeout(timer);
+			probe.abandon('The browser was given up on: it did not say that it lives');
+		}
+	}
+
+	restart(): Promise<void> {
+		return restart(this);
+	}
+
+	reopen(url: string) {
+		return this.guard('reopen', () => this.reopenNow(url));
+	}
+
+	reopenNow(url: string): Promise<void> {
+		return reopenNow(this, url);
+	}
+
+	openFirefox(): Promise<void> {
+		return openFirefox(this);
+	}
+
+	async close() {
+		checkpoint();
+		if (this.onClose) return this.onClose();
+		const { core } = this;
+		await timed('film', () => filmStop(this)).catch((error: Error) => {
+			if (error instanceof Abandoned) throw error;
+			console.warn(`The last film was not finished: ${error.message}`);
+		});
+		// The Mac's own time zone, which the last scenario may have changed, as it was.
+		if (core.state.timeZone !== undefined)
+			await hostZone(this, undefined).catch((error: Error) => console.warn(`The Mac's time zone was not put back: ${error.message}`));
+		await writeTiming(core.results);
+		await Promise.race([this.driver.deleteSession().catch(() => {}), sleep(30000)]);
+		checkpoint();
+		await core.appium.stop();
+	}
+
+	// ---- Films ------------------------------------------------------------------------------------
+
+}
+
+/** For the unit tests of leases: the device's classes, built around a stand-in driver. */
+export const internals = { Core, IosDevice };

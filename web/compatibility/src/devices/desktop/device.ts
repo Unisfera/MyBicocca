@@ -1,0 +1,908 @@
+// A desktop browser as a Device: Chrome, Edge, Brave, Vivaldi and Opera through their drivers and
+// CDP, Firefox through geckodriver and BiDi (from 128; before it, prefs and its frame script),
+// Safari through its own safaridriver. See ../device.ts for what each member promises, scripts.ts
+// for everything sent to a page besides its bundle, and ../lease.ts for abandoned scenarios.
+//
+// This module starts, stops and restarts the browser. What happens in its windows has a module
+// each: page calls (calls.ts), settings and sizes (settings.ts), native input (input.ts), the
+// windows besides the page's (windows.ts) and the browser's own pages (browserPages.ts). An
+// installed app window shares the browser and its profile where the browser can open one beside the
+// page (Chrome and Edge with a window); otherwise it is a browser of its own.
+import { setTimeout as delay } from 'node:timers/promises';
+import { firstLine } from '../../errors.ts';
+import type { PageApi } from '../../page/index.ts';
+import { within } from '../../time.ts';
+import {
+	DeviceDied,
+	describeControl,
+	Unsupported,
+	type CallOptions,
+	type Device,
+	type DeviceInfo,
+	type Point
+} from '../device.ts';
+import { armClick, clicked } from '../clicked.ts';
+import { cut, decode, pngSize } from '../picture/picture.ts';
+import { checkPolicies, readPage } from './browserPages.ts';
+import { PageCalls } from './calls.ts';
+import {
+	engineOf,
+	type DesktopName,
+	type Engine,
+	type LaunchPlan
+} from './capabilities.ts';
+import { askWindows, CdpTarget, debuggerAddress, targetIdOf } from './cdp.ts';
+import { barsOf, WINDOW, type Bars } from './display.ts';
+import { closedItself, isDead } from './errors.ts';
+import { ERASE_PROOF, isHostedWindows, NotShown, overBrowser, PAINT_PROOF, provenOnScreen, staysOver } from './desktop.ts';
+import { Film, grabStill, screenMayBeFilmed, type Region } from './film.ts';
+import * as input from './input.ts';
+import { checkpoint } from '../../core/lease.ts';
+import { ABANDON, lease } from '../lease.ts';
+import { ensureScreen, ownsScreen, stopScreen, systemName } from './processes.ts';
+import { FirefoxHistory } from './firefoxHistory.ts';
+import type { DesktopTarget, LaunchOptions } from './launch.ts';
+import { RunningBrowser } from './running.ts';
+import { blankTab, firstTab } from './firstTab.ts';
+import { pdf } from './print.ts';
+import { checkScreen } from './screenCheck.ts';
+import { regainFocus, reload, traverse } from './moves.ts';
+import { ABORT, focusKey, keyCode, metrics } from './scripts.ts';
+import { BAR_LIMIT_MS, BrowserSettings, DEFAULT_SETTINGS, type Viewport } from './settings.ts';
+import { madeUpCamera } from '../../config/camera.ts';
+import { BrowserWindows, TabStrips, untilInteractive, untilOpened } from './windows.ts';
+
+export type { DesktopTarget, LaunchOptions } from './launch.ts';
+
+export interface DesktopDevice extends Device {
+	/** The browser's main process, for tests that end it as a crash would. */
+	browserPid(): Promise<number | undefined>;
+	/** How many times the browser was started: a setting that relaunches adds one. */
+	readonly launches: number;
+	/**
+	 * Fails unless the browser shows provisioning's policies active (`chrome://policy`, Firefox's
+	 * policy service). Not part of any start: the suite runs it once per run as a scenario of its own,
+	 * so that a policy problem fails that scenario and the rest still run.
+	 */
+	checkPolicies(): Promise<void>;
+}
+
+/** The policy check of a desktop device (`DesktopDevice.checkPolicies`); absent on other devices. */
+export function policyCheck(device: Device): (() => Promise<void>) | undefined {
+	const check = (device as Partial<DesktopDevice>).checkPolicies;
+	return check && (() => check.call(device));
+}
+
+type Session = WebdriverIO.Browser;
+
+class Desktop implements DesktopDevice {
+	readonly info: DeviceInfo;
+	readonly engine: Engine;
+	readonly target: DesktopTarget;
+	readonly options: LaunchOptions;
+	readonly window: NonNullable<Device['window']>;
+	readonly key: NonNullable<Device['key']>;
+	readonly apply?: Device['apply'];
+	readonly popups?: Device['popups'];
+	readonly inspect?: Device['inspect'];
+	readonly cpu?: Device['cpu'];
+	readonly print?: Device['print'];
+	readonly devtoolsCommand?: Device['devtoolsCommand'];
+	readonly install?: Device['install'];
+	readonly surroundings?: Device['surroundings'];
+	readonly opened?: Device['opened'];
+	readonly replaceTab?: Device['replaceTab'];
+	readonly film?: Device['film'];
+
+	/** The device whose browser this one shows a window of: itself, or the page's for an app window. */
+	readonly #owner: Desktop;
+	/** An installed app: its address (a window beside the page, or a browser of its own). */
+	readonly #app?: { url: string };
+	/** Whether this device is a tab the page opened (`opened()`). */
+	readonly #tab: boolean;
+	/** The window this device shows. */
+	#handle = '';
+	/** The viewport this window was sized to; undefined: the usual one. */
+	viewport?: Viewport;
+
+	// The browser's own state, kept on the owner and shared with its windows.
+	readonly #calls: PageCalls;
+	readonly #settings: BrowserSettings;
+	readonly #windows: BrowserWindows<Desktop>;
+	readonly #tabStrips = new TabStrips();
+	readonly running: RunningBrowser;
+	#current = '';
+	/** Whether this browser has made its first print, which saves nothing (windowPrint.ts). */
+	printWarm = false;
+	readonly #cdp = new Map<string, CdpTarget>();
+	#cpu = 1;
+	#filming?: Film;
+	/** Where the viewport starts in the window, in CSS pixels, measured at start. */
+	#bars = { left: 0, top: 0 };
+	#startNotes: string[] = [];
+	/** Why the last start was not proven on the screen, until it is asked for (Device.notShown). */
+	#notShown?: string;
+	#launches = 0;
+	/** The screen in words, before what each start measures. */
+	readonly screenBase: string;
+	constructor(
+		target: DesktopTarget,
+		options: LaunchOptions,
+		app?: { url: string; owner?: Desktop; handle?: string; tab?: boolean }
+	) {
+		this.target = target;
+		this.options = options;
+		// A tab the page opened is a window of the browser like an app's, but no installed app.
+		this.#app = app && !app.tab ? { url: app.url } : undefined;
+		this.#tab = !!app?.tab;
+		this.#owner = app?.owner ?? this;
+		if (app?.handle) this.#handle = app.handle;
+		const browser = target.browser as DesktopName;
+		this.engine = engineOf(browser);
+		const installed = options.installed ?? {};
+		const owner = this.#owner;
+		this.#calls = owner === this ? new PageCalls() : owner.#calls;
+		this.#settings =
+			owner === this
+				? new BrowserSettings(this.engine, installed.major, options.settings, this.scale, browser)
+				: owner.#settings;
+		this.#windows = owner === this ? new BrowserWindows<Desktop>(this) : owner.#windows;
+		this.running = new RunningBrowser(target, options, this.engine, () => this.plan(), (session) => this.#calls.follow(session));
+		const usual = this.usual;
+		this.screenBase = `${usual.width}×${usual.height} window${this.scale !== 1 ? ` at ${Math.round(this.scale * 100)}%` : ''}${options.headless ? ', headless' : ''}${app?.tab ? ', opened tab' : app ? ', installed app' : ''}`;
+		this.info = {
+			platform: 'desktop',
+			browser,
+			browserVersion: installed.version ?? '',
+			...(installed.basedOn && { basedOn: installed.basedOn }),
+			system: systemName() + (installed.image ? ' (Selenium image)' : ''),
+			device: target.runner,
+			screen: this.screenBase,
+			touch: false
+		};
+
+		const settings = this.#settings;
+		this.window = {
+			resize: (width, height, devicePixelRatio) =>
+				this.guard(async () => {
+					await settings.resize(this, { width, height, devicePixelRatio });
+					return { width, height };
+				}),
+			get min() {
+				return settings.min;
+			},
+			emulated: this.engine !== 'safari'
+		};
+		// A chord (Shift+Tab) holds its first keys while the last is pressed; `+` alone is a character.
+		this.key = (asked) =>
+			this.guard(() => {
+				// What this browser's users press for it: Option+Tab in Safari (scripts.ts `focusKey`).
+				const key = focusKey(this.engine, asked);
+				return key.length > 1 && key.includes('+') ? input.chord(this, key.split('+').map(keyCode)) : input.keys(this, [keyCode(key)]);
+			});
+		const sameBrowserApp = !!app?.owner;
+		if (this.engine !== 'safari') this.print = () => this.guard(() => pdf(this));
+		if (this.engine === 'chromium') this.devtoolsCommand = (command: string, params?: object) => this.guard(() => this.cdp(command, params ?? {}));
+		// The window as the browser gives it, less the page in it: the driver reads both.
+		if (!options.headless)
+			this.surroundings = () =>
+				this.guard(async () => {
+					const s = await this.on();
+					return { height: barsOf(await s.getWindowRect(), await metrics(s)).top };
+				});
+		if (sameBrowserApp) return;
+		// What follows belongs to a browser, not to an app window beside its page.
+		if (this.engine !== 'safari')
+			this.apply = (changes) =>
+				this.guard(() => settings.change(this, changes, () => this.relaunch()));
+		this.popups = {
+			answer: () => this.guard(() => this.#windows.answer()),
+			// WebDriver lists the browser's own windows only: another program's over them is Windows' to name.
+			windows: () => this.guard(async () => [...(await this.#windows.others()).map((w) => w.name), ...(await staysOver(() => this.overIt()))])
+		};
+		if (this.engine !== 'safari') this.inspect = (url) => this.guard(() => readPage(this, url));
+		this.opened = (expect) => this.guard(() => this.openedTab(expect));
+		if (!app) this.replaceTab = (url) => this.guard(() => this.renewTab(url));
+		if (this.engine === 'chromium')
+			this.cpu = (slowdown) =>
+				this.guard(async () => {
+					await this.cdp('Emulation.setCPUThrottlingRate', { rate: slowdown });
+					this.#cpu = slowdown;
+				});
+		// Opera opens an ordinary window for `--app`, and Chrome 91's driver cannot start one.
+		if (
+			!app &&
+			this.engine === 'chromium' &&
+			browser !== 'opera' &&
+			!(installed.major !== undefined && installed.major < 92)
+		)
+			this.install = (url) => this.guard(() => this.openApp(url));
+		if (!options.headless && !app && screenMayBeFilmed()) {
+			const film = new Film();
+			this.film = {
+				start: async (file) => {
+					await film.start(file);
+					this.#filming = film;
+				},
+				stop: async () => {
+					await film.stop();
+					this.#filming = undefined;
+				}
+			};
+		}
+	}
+
+	/** The window's usual size, in Safari with the room of its scroll bar. */
+	get usual() {
+		const { width, height } = this.options.window ?? WINDOW;
+		return { width: width + this.#settings.bar, height };
+	}
+
+	get scale() {
+		return this.target.kind === 'desktop' ? this.target.scale : 1;
+	}
+
+	get launches() {
+		return this.#owner.#launches;
+	}
+
+	get isWindowOfOwner() {
+		return this.#owner !== this;
+	}
+
+	get handle() {
+		return this.#handle;
+	}
+
+	set handle(handle: string) {
+		this.#handle = handle;
+	}
+
+	/** Whether this is an installed app: a window beside the page, or a browser of its own. */
+	get isApp() {
+		return !!this.#app;
+	}
+
+	get headless() {
+		return !!this.options.headless;
+	}
+
+	get settings() {
+		return this.#settings;
+	}
+
+	get viewportOffset() {
+		return this.#owner.#bars;
+	}
+
+	/** The bars measured again (settings.ts, before and after sizing a window for a viewport). */
+	set viewportOffset(bars: Bars) {
+		this.#owner.#bars = bars;
+	}
+
+	// ---- the session ----
+
+	/** The running session, or DeviceDied; throws for an abandoned lease's work. */
+	live(): Session {
+		checkpoint();
+		const o = this.#owner;
+		if (!o.running.session) throw new DeviceDied('The browser is not running');
+		return o.running.session;
+	}
+
+	/** The session, with this device's window the current one. */
+	async on(): Promise<Session> {
+		const s = this.live();
+		const o = this.#owner;
+		if (o.#current !== this.#handle) {
+			await s.switchToWindow(this.#handle);
+			o.#current = this.#handle;
+		}
+		return s;
+	}
+
+	/** Makes a window of the browser the session's current one. */
+	async select(handle: string) {
+		await this.live().switchToWindow(handle);
+		this.#owner.#current = handle;
+	}
+
+	/** Makes the page's window the current one again, after the current one closed. */
+	async home() {
+		const o = this.#owner;
+		o.#current = '';
+		await o.on();
+	}
+
+	/**
+	 * Runs a member's work: a browser or driver that stopped answering becomes DeviceDied. A tab the
+	 * page opened that closed itself is no browser gone (closedItself): its window closed, as the
+	 * driver says of it, or the iOS device of a tab its inspector lists no more.
+	 */
+	async guard<T>(work: () => Promise<T>): Promise<T> {
+		try {
+			return await work();
+		} catch (error) {
+			if (error instanceof DeviceDied) throw error;
+			if (!isDead(error)) throw error;
+			if (await this.#closedItself(error))
+				throw Error(`The tab's window closed: ${this.engine === 'firefox' ? 'the driver' : 'DevTools'} lists it no more, its browser still answering`, { cause: error });
+			throw new DeviceDied(firstLine(error), { cause: error });
+		}
+	}
+
+	#closedItself(error: unknown): Promise<boolean> {
+		const s = this.#owner.running.session;
+		if (!this.#tab || this.engine === 'safari' || !s) return Promise.resolve(false);
+		if (this.engine === 'firefox') {
+			const listed = async () => (await within(() => s.getWindowHandles(), 3000, 'The list of windows')).map((id) => ({ id }));
+			return closedItself(error, this.#handle, listed);
+		}
+		return closedItself(error, targetIdOf(this.#handle), () => CdpTarget.targets(debuggerAddress(s, this.target.browser), 3000));
+	}
+
+	async plan(): Promise<LaunchPlan> {
+		const installed = this.options.installed ?? {};
+		const t = this.target;
+		const s = this.#settings.current;
+		return {
+			browser: t.browser as DesktopName,
+			major: installed.major,
+			channel: t.kind === 'desktop' && t.channel === 'beta' ? 'beta' : 'stable',
+			binary: installed.binary,
+			driver: installed.driver ?? this.running.runnerDriver(),
+			...(this.engine === 'firefox' && { geckodriver: await this.running.geckodriverVersion() }),
+			driverVersion: installed.driverVersion,
+			remote: !!(installed.image || this.engine === 'safari'),
+			headless: !!this.options.headless,
+			profile: this.running.profileForBrowser(),
+			language: this.options.language ?? 'it',
+			fontSize: s.fontSize,
+			textScale: s.textScale,
+			minimumFontSize: s.minimumFontSize,
+			scale: this.scale,
+			systemScale: this.options.headless ? undefined : this.options.installed?.scaling,
+			window: this.usual,
+			app: this.#app?.url,
+			// Firefox reads these at start: they hold even where BiDi overrides them later.
+			...(this.engine === 'firefox' && { prefSettings: s, timeZone: s.timeZone }),
+			camera: madeUpCamera(t),
+			system: process.platform as LaunchPlan['system']
+		};
+	}
+
+	/** The browser's profile; none for a window of another's. */
+	get profile() {
+		return this.running.profile;
+	}
+
+	newProfile() {
+		this.running.newProfile();
+		this.printWarm = false;
+	}
+
+	/** Starts the browser at an address. A start that fails is tried again; no check ever is. */
+	async start(url: string) {
+		checkpoint();
+		if (!this.running.profile) this.newProfile();
+		if (!this.options.headless) await ensureScreen();
+		let last: unknown;
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			checkpoint();
+			try {
+				// A start that hangs (a driver or browser that never answers) is ended and tried again.
+				await this.running.start();
+				break;
+			} catch (error) {
+				last = error;
+				console.warn(
+					`${this.target.browser} did not start, attempt ${attempt}: ${firstLine(error)}`
+				);
+				await this.stop();
+				if (attempt === 3) throw last;
+			}
+		}
+		this.#launches++;
+		const s = this.live();
+		this.#handle = await firstTab(this, s, this.#owner.#tabStrips);
+		this.#current = this.#handle;
+		if (!this.info.browserVersion)
+			this.info.browserVersion = String(s.capabilities.browserVersion ?? '');
+		// Brave, Vivaldi and Opera open their welcome tabs a moment after the start.
+		if (this.target.kind === 'other') await delay(2000);
+		if (this.engine === 'chromium' && !this.#app) await blankTab(this, s);
+		await this.#windows.closeOthers(true);
+		if (!this.options.headless && !this.#app) {
+			await s.setWindowRect(0, 0, this.usual.width, this.usual.height).catch(() => {});
+			// Measured again each time a window is sized for a viewport (settings.ts): a bar can come later.
+			this.#bars = barsOf(await s.getWindowRect(), await metrics(s));
+		}
+		this.#startNotes = [];
+		if (this.engine === 'safari') {
+			await this.#settings.measureMin(s);
+			await s.setWindowRect(0, 0, this.usual.width, this.usual.height);
+		} else if (!this.#app) await checkScreen(this);
+		if (!this.options.headless && !this.#app && isHostedWindows()) {
+			this.#notShown = undefined;
+			const late = await this.#proveOnScreen(s).catch((error: unknown) => {
+				if (!(error instanceof NotShown)) throw error;
+				this.#notShown = error.message;
+			});
+			if (late) this.#startNotes.push(late);
+		}
+		await this.#settings.emulate(this);
+		if (this.viewport || this.#settings.current.zoom !== 100)
+			await this.#settings.resize(this, this.viewport);
+		if (this.#cpu !== 1) await this.cdp('Emulation.setCPUThrottlingRate', { rate: this.#cpu });
+		await this.navigate(url);
+		// A first run can open its own tabs late, or take the page's tab over (Edge's new tab page
+		// without its policies): named once, like the windows found at start, and the page put back.
+		await this.#windows.closeOthers(true);
+		const at = await s.getUrl().catch(() => url);
+		if (new URL(at).href.split('#')[0] !== new URL(url).href.split('#')[0]) {
+			this.#windows.closedAtStart.push(`the page's tab taken over by ${at}, at start`);
+			await this.navigate(url);
+		}
+		// Opera's "Aiutaci a migliorare Opera" comes over the page with the first web page of each start
+		// (CI run 51320866412), after the bars were measured on the blank tab: waited for, 3 s at most.
+		if (this.target.browser === 'opera' && !this.options.headless && !this.#app) {
+			const bar = await this.#settings.settleBars(this);
+			const note = bar.came
+				? `a bar came over the page ${(bar.ms / 1000).toFixed(1)} s after the first page (the bars above it ${bar.from}, then ${bar.to} CSS pixels high): the window sized again`
+				: `no bar came over the page within ${BAR_LIMIT_MS / 1000} s of the first page (the bars above it ${bar.from} CSS pixels high)`;
+			this.#startNotes.push(note);
+			if (this.#launches > 1) console.log(`opera started again: ${note}`);
+		}
+	}
+
+	/** Proves that the screen shows this browser's page, on the blank tab, where nothing can cover the markers. */
+	#proveOnScreen(s: Session): Promise<string | undefined> {
+		return provenOnScreen({
+			paint: () => s.executeScript(PAINT_PROOF, []),
+			erase: () => s.executeScript(ERASE_PROOF, []),
+			picture: async () => grabStill(await this.#place(s)),
+			over: () => this.overIt()
+		});
+	}
+
+	/** Where the browser's window is on the screen, in its pixels. */
+	async #place(s: Session): Promise<Region> {
+		const rect = await s.getWindowRect();
+		return {
+			x: Math.max(0, Math.round(rect.x * this.scale)),
+			y: Math.max(0, Math.round(rect.y * this.scale)),
+			width: Math.round(rect.width * this.scale),
+			height: Math.round(rect.height * this.scale)
+		};
+	}
+
+	/** The windows of other programs that lie over this one (desktop.ts): none but on a hosted Windows. */
+	async overIt(): Promise<string[]> {
+		if (this.options.headless || !isHostedWindows()) return [];
+		return overBrowser(this.target.browser, await this.#place(await this.on()));
+	}
+
+	/** Said once (Device.notShown). */
+	notShown(): string | undefined {
+		const o = this.#owner;
+		const why = o.#notShown;
+		o.#notShown = undefined;
+		return why;
+	}
+
+	/** What the last start needed besides opening the address, for the report (Device.startNotes). */
+	startNotes(): string[] {
+		return [...this.#owner.#startNotes];
+	}
+
+	/** A line in the run's log (settings.ts: a bar over the page that came or went). */
+	note(text: string) {
+		console.log(`${this.info.browser}: ${text}`);
+	}
+
+	/** The page's real height in its window (input.ts' `clipped`). */
+	shownHeight(): Promise<number> {
+		return this.#settings.shownHeight(this);
+	}
+
+	/** Ends the session, the browser and the driver, whatever state they are in. */
+	async stop() {
+		const s = this.running.take();
+		this.#current = '';
+		for (const target of this.#cdp.values()) target.close();
+		this.#cdp.clear();
+		this.#calls.stopped();
+		await this.running.end(s);
+	}
+
+	browserPid() {
+		const { running } = this.#owner;
+		return running.session ? running.pidOf(running.session) : Promise.resolve(undefined);
+	}
+
+	/** A CDP command through chromedriver, to this device's window. */
+	async cdp<T = unknown>(command: string, params: object = {}): Promise<T> {
+		return (await (await this.on()).sendCommandAndGetResult(command, params)) as T;
+	}
+
+	/** Our own DevTools connection to this device's window (Chromium). */
+	async devtools(): Promise<CdpTarget> {
+		const o = this.#owner;
+		const s = this.live();
+		const known = o.#cdp.get(this.#handle);
+		if (known && !known.closed) return known;
+		const target = await CdpTarget.connect(debuggerAddress(s, this.target.browser), this.#handle);
+		this.#calls.watch(target, this.#handle);
+		// Page events tell of dialogs: one already open is told again as the domain is enabled.
+		await target.send('Page.enable', {}, 10_000);
+		o.#cdp.set(this.#handle, target);
+		return target;
+	}
+
+	async navigate(url: string) {
+		this.#calls.navigated();
+		await this.snapshotWindows();
+		const s = await this.on();
+		await s.navigateTo(url);
+		if (this.engine === 'chromium') await untilOpened(s, url);
+	}
+
+	/** Fails unless the browser shows provisioning's policies active. Opera reads none (known). */
+	checkPolicies(): Promise<void> {
+		return this.guard(() => checkPolicies(this, this.target.browser));
+	}
+
+	/** Starts the browser again with its profile, on the page it showed. */
+	async relaunch() {
+		const url = await (await this.on()).getUrl().catch(() => this.options.blank);
+		checkpoint();
+		await this.#windows.closeApps();
+		await this.stop();
+		await this.start(url);
+	}
+
+	// ---- the page ----
+
+	open(url: string) {
+		return this.guard(() => this.navigate(url));
+	}
+	back() {
+		return this.guard(async () => (this.#calls.navigated(), traverse(this, await this.on(), 'back', this.#firefoxHistory)));
+	}
+	forward() {
+		return this.guard(async () => (this.#calls.navigated(), traverse(this, await this.on(), 'forward', this.#firefoxHistory)));
+	}
+
+	reload() {
+		return this.guard(async () => (this.#calls.navigated(), reload(this)));
+	}
+
+	readonly #firefoxHistory = new FirefoxHistory();
+
+	call<K extends keyof PageApi>(
+		name: K,
+		args: Parameters<PageApi[K]>,
+		options: CallOptions = {}
+	): Promise<Awaited<ReturnType<PageApi[K]>>> {
+		return this.guard(() => this.callPage(name, args, options)) as Promise<
+			Awaited<ReturnType<PageApi[K]>>
+		>;
+	}
+
+	callPage(name: keyof PageApi, args: unknown[], options: CallOptions = {}): Promise<unknown> {
+		return this.#calls.call(this, name, args, options);
+	}
+
+	/** Ends the calls still running in this browser's pages (a lease was abandoned). */
+	[ABANDON]() {
+		const o = this.#owner;
+		const s = o.running.session;
+		if (!s) return;
+		const windows = [o, ...o.#windows.apps.filter((a) => a.isWindowOfOwner)];
+		for (const w of windows) {
+			if (o.engine === 'chromium')
+				o.#cdp
+					.get(w.#handle)
+					?.send('Runtime.evaluate', { expression: `(function () {${ABORT}})()` })
+					.catch(() => {});
+			else if (s.isBidi)
+				s.scriptCallFunction({
+					functionDeclaration: `function () {${ABORT}}`,
+					awaitPromise: false,
+					target: { context: w.#handle }
+				}).catch(() => {});
+		}
+		// Classic drivers: the polling stops at its next step; the page's own deadline ends the call.
+	}
+
+	locate(what: { css: string; text?: string }): Promise<Point> {
+		return this.guard(() => input.locate(this, what));
+	}
+
+	press(what: { css: string; text?: string }): Promise<void> {
+		return this.guard(async () => {
+			// Armed between the seek and the tap: the count then knows the control, and the seek's scroll is behind it.
+			const armed = (await input.press(this, what, () => armClick(this))) ?? null;
+			// Ended by its click (devices/clicked.ts), as on the phones: nothing may scroll before it.
+			const note = await clicked(this, what, armed);
+			if (note) console.log(`${describeControl(what)}: ${note}`);
+		});
+	}
+
+	fill(what: { css: string }, text: string): Promise<void> {
+		return this.guard(() => input.fill(this, what, text));
+	}
+
+	swipe(from: Point, to: Point, ms = 300): Promise<void> {
+		return this.guard(() => input.swipe(this, from, to, ms));
+	}
+
+	screenshot(of: 'viewport' | 'screen'): Promise<Buffer> {
+		return this.guard(async () => {
+			const s = await this.on();
+			// The real screen only where nothing else is on it (film.ts); elsewhere the page's own picture.
+			if (of === 'screen' && !this.options.headless && screenMayBeFilmed()) return grabStill(await this.#place(s));
+			if (s.isBidi) {
+				const { data } = await s.browsingContextCaptureScreenshot({
+					context: this.#handle,
+					origin: 'viewport'
+				});
+				return Buffer.from(data, 'base64');
+			}
+			const png = Buffer.from(await s.takeScreenshot(), 'base64');
+			return this.engine === 'safari' ? this.safariViewport(png) : png;
+		});
+	}
+
+	/** Safari pictures its whole window: the viewport is the part at the bottom, between the borders. */
+	async safariViewport(png: Buffer): Promise<Buffer> {
+		const { width, height, ratio } = await metrics(await this.on());
+		const image = pngSize(png);
+		const [w, h] = [Math.round(width * ratio), Math.round(height * ratio)];
+		if (image.width <= w && image.height <= h) return png;
+		const size = { width: Math.min(w, image.width), height: Math.min(h, image.height) };
+		const x = Math.max(0, Math.floor((image.width - size.width) / 2));
+		return cut(await decode(png), { x, y: image.height - size.height, ...size });
+	}
+
+	// ---- windows ----
+
+	/** Notes the browser's windows before an action: a window that comes after it is the one it opened. */
+	snapshotWindows() {
+		return this.#windows.snapshot();
+	}
+
+	/**
+	 * The handles among these whose DevTools target is the browser's own interface: of type `other`,
+	 * or a page in no window's tab strip, as `Browser.getWindowForTarget` tells (TabStrips): the footer
+	 * of Chrome's new tab page (Chrome 141), Vivaldi's whole window, Opera's address bar dropdown once
+	 * shown and its Speed Dial, kept loaded beside the tabs. Closed, they come back under a new handle.
+	 */
+	async surfaces(handles: string[]): Promise<Set<string>> {
+		if (this.engine !== 'chromium') return new Set();
+		const address = debuggerAddress(this.live(), this.target.browser);
+		const targets = (await CdpTarget.targets(address)).filter((t) => handles.some((h) => targetIdOf(h) === t.id));
+		const own = await this.#owner.#tabStrips.without(targets, targetIdOf(this.#handle), askWindows(address));
+		return new Set(handles.filter((h) => own.has(targetIdOf(h))));
+	}
+
+	/** Declines the dialog over this window, if one is open; returns its text. */
+	async dismissDialog(): Promise<string | undefined> {
+		const s = await this.on();
+		try {
+			const text = await s.getAlertText();
+			await s.dismissAlert();
+			this.#calls.answered(this.#handle);
+			return text;
+		} catch {
+			// No dialog open.
+			return undefined;
+		}
+	}
+
+	/**
+	 * An installed app: a window of this browser beside the page, with its profile, where the
+	 * browser opens one (the browser started again with `--app` hands the address to the running
+	 * one); headless browsers do not, so there it is a browser of its own.
+	 */
+	async openApp(url: string): Promise<Device> {
+		if (!this.options.headless) {
+			const handle = await this.appWindow(url);
+			if (handle) {
+				const app = new Desktop(this.target, this.options, { url, owner: this, handle });
+				this.#windows.apps.push(app);
+				await this.#settings.emulate(app);
+				return app;
+			}
+			console.warn(
+				'The browser opened no app window beside its page: the app gets a browser of its own'
+			);
+		}
+		const app = new Desktop(this.target, this.options, { url });
+		this.#windows.apps.push(app);
+		await app.start(url);
+		return app;
+	}
+
+	/**
+	 * The tab the page opened last, as a device showing that window of this browser, once its
+	 * document is interactive. It counts among the device's own windows (no popup to report or
+	 * close) and reset closes it.
+	 */
+	async openedTab(expect?: RegExp): Promise<Device> {
+		const handle = await this.#windows.opened(expect);
+		const tab = new Desktop(this.target, this.options, {
+			url: '',
+			owner: this.#owner,
+			handle,
+			tab: true
+		});
+		this.#windows.apps.push(tab);
+		await untilInteractive(() => tab.on());
+		await this.#settings.emulate(tab);
+		return tab;
+	}
+
+	/** Asks the running browser for an app window; returns its handle, or nothing if none came. */
+	appWindow(url: string): Promise<string | undefined> {
+		return this.#windows.added(() => this.running.openAppWindow(url));
+	}
+
+	// ---- between scenarios ----
+
+	reset(): Promise<void> {
+		return this.guard(async () => {
+			if (this.isWindowOfOwner) {
+				await this.#settings.resize(this, undefined);
+				await this.navigate(this.options.blank);
+				await regainFocus(this);
+				return;
+			}
+			const s = await this.on();
+			await this.dismissDialog();
+			await this.#windows.closeApps();
+			await this.#windows.closeOthers();
+			const relaunch = this.#settings.restore();
+			this.viewport = undefined;
+			this.#cpu = 1;
+			if (relaunch) {
+				checkpoint();
+				await this.stop();
+				await this.start(this.options.blank);
+				return;
+			}
+			await this.#settings.emulate(this);
+			if (this.engine === 'chromium') await this.cdp('Emulation.setCPUThrottlingRate', { rate: 1 });
+			await this.#settings.resize(this, undefined);
+			if (!this.options.headless && !this.#app)
+				await s.setWindowRect(0, 0, this.usual.width, this.usual.height).catch(() => {});
+			await this.navigate(this.options.blank);
+			await regainFocus(this);
+		});
+	}
+
+	async alive(): Promise<boolean> {
+		const o = this.#owner;
+		const s = o.running.session;
+		if (!s) return false;
+		try {
+			if (this.isWindowOfOwner && !(await s.getWindowHandles()).includes(this.#handle))
+				return false;
+			// A script, not a handle: a driver answers for a window from memory after its browser died.
+			await within(() => s.executeScript('return 1', []), 10_000, 'The browser');
+			return true;
+		} catch (error) {
+			// A dialog over the page: the browser answers, it only waits for the dialog.
+			return /unexpected alert open/i.test(String(error));
+		}
+	}
+
+	async restart(): Promise<void> {
+		if (this.isWindowOfOwner) return this.#owner.restart();
+		await this.#windows.closeApps();
+		await this.stop();
+		// A fresh profile: the one the dead browser left may be what killed it.
+		this.newProfile();
+		this.#settings.afresh();
+		this.viewport = undefined;
+		this.#cpu = 1;
+		await this.start(this.options.blank);
+	}
+
+	async reopen(url: string): Promise<void> {
+		if (this.#tab)
+			throw new Unsupported(
+				'A tab the page opened is not reopened by itself: the page opens it again'
+			);
+		if (this.isWindowOfOwner) {
+			// The installed app started fresh: its window closed, and a new one asked for.
+			await this.closeWindow();
+			const handle = await this.#owner.appWindow(url);
+			if (!handle) throw Error('The browser opened no app window');
+			this.#handle = handle;
+			this.viewport = undefined;
+			await this.#settings.emulate(this);
+			return;
+		}
+		await this.#windows.closeApps();
+		await this.stop();
+		await this.start(url);
+	}
+
+	/** A new tab first, or closing the only one would end the browser. */
+	async renewTab(url: string) {
+		const s = await this.on();
+		const old = this.#handle;
+		const { handle } = await s.createWindow('tab');
+		this.#cdp.get(old)?.close();
+		this.#cdp.delete(old);
+		await this.select(old);
+		await s.closeWindow();
+		this.#handle = handle;
+		await this.home();
+		await this.#settings.emulate(this);
+		if (this.viewport || this.#settings.current.zoom !== 100)
+			await this.#settings.resize(this, this.viewport);
+		if (this.#cpu !== 1) await this.cdp('Emulation.setCPUThrottlingRate', { rate: this.#cpu });
+		await this.navigate(url);
+	}
+
+	async closeWindow() {
+		const o = this.#owner;
+		if (!o.running.session) return;
+		o.#cdp.get(this.#handle)?.close();
+		o.#cdp.delete(this.#handle);
+		await this.on()
+			.then((s) => s.closeWindow())
+			.catch(() => {});
+		o.#current = '';
+		await o.on().catch(() => {});
+	}
+
+	async close(): Promise<void> {
+		if (this.isWindowOfOwner) {
+			await this.closeWindow();
+			const apps = this.#windows.apps;
+			const at = apps.indexOf(this);
+			if (at >= 0) apps.splice(at, 1);
+			return;
+		}
+		await this.#windows.closeApps();
+		if (this.#filming) await this.#filming.stop();
+		await this.stop();
+		this.running.forget();
+		if (!this.#app && ownsScreen() && !this.options.headless) stopScreen();
+	}
+
+	lease(): Device & { abandon(): void } {
+		return lease(this);
+	}
+}
+
+/** For the tests that stand a session in for the browser's (fixtures/standIn.ts). */
+export const internals = { Desktop };
+
+/** Starts a desktop browser for a target, on the blank page, with the configuration's settings. */
+export async function launch(
+	target: DesktopTarget,
+	options: LaunchOptions
+): Promise<DesktopDevice> {
+	if (target.browser === 'safari') {
+		const settings = { ...DEFAULT_SETTINGS, ...options.settings };
+		const unsupported = (['fontSize', 'minimumFontSize', 'textScale', 'zoom'] as const).filter(
+			(k) => settings[k] !== DEFAULT_SETTINGS[k]
+		);
+		if (unsupported.length)
+			throw new Unsupported(
+				`Safari cannot be set to these through WebDriver: ${unsupported.join(', ')}`
+			);
+	}
+	const device = new Desktop(target, options);
+	try {
+		await device.start(options.blank);
+	} catch (error) {
+		await device.close().catch(() => {});
+		throw error;
+	}
+	return device;
+}

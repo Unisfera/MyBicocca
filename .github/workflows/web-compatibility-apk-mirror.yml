@@ -1,0 +1,63 @@
+name: Web compatibility APK mirror
+
+# Stores the APKs a draft release holds in the R2 mirror the Android jobs download pinned APKs from, for a
+# person who raised a pin and has no R2 keys (who has them runs `node src/cli/mirror.ts`): put the APK from
+# its page on APKMirror into a draft release, start this workflow with the release's tag, and delete the
+# draft once it is green. Each file is stored under its own SHA-256 (computed here), written once, and
+# checked on the public address: the jobs check every download against the hash pinned in
+# src/config/android.lock.json.
+#
+# GitHub dispatches a manual workflow only once the default branch holds its file.
+run-name: APK mirror ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The draft release whose .apk assets are stored (made by hand)
+        required: true
+        type: string
+
+# Reading a draft release's assets needs write access to the repository's contents.
+permissions:
+  contents: write
+
+concurrency:
+  group: web-compatibility-apk-mirror-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Store the draft release's APKs in R2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web/compatibility
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - run: node src/setup/steadily.ts npm ci --ignore-scripts
+
+      - name: Download the draft release's APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir "$RUNNER_TEMP/apks"
+          ls -l "$RUNNER_TEMP/apks"
+
+      - name: Store them in R2 under their SHA-256
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || vars.ANDROID_PREVIEW_R2_BUCKET }}
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL || vars.ANDROID_PREVIEW_PUBLIC_URL }}
+        run: node src/cli/mirror.ts store "$RUNNER_TEMP/apks"
