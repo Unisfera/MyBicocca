@@ -364,6 +364,24 @@ test("a control with no mark on the screen gets a finger's scroll where Firefox 
 	}
 });
 
+test("a control the driver has outside the page's view is placed by the page view where the page has it in sight, and fails where not", async () => {
+	for (const inSight of [true, false]) {
+		const { page } = phone('com.android.chrome', '159.0.8154.112');
+		const device = await start(CHROME);
+		const target = page.target as () => { rect: object };
+		if (!inSight) page.target = () => ({ ...target(), rect: { ...target().rect, y: 2000 } });
+		appium.failing.push(/viewportElementRect/);
+		try {
+			if (inSight) await device.press(BUTTON);
+			else await assert.rejects(device.press(BUTTON), /the control is outside the page's view/);
+		} finally {
+			appium.failing.pop();
+		}
+		assert.equal(device.actionNotes!().filter((note) => note.includes('placed by the page view')).length, inSight ? 1 : 0);
+		await device.close();
+	}
+});
+
 test('a control no mark of which is seen is sought once more, and looked for again only where that moves it', async () => {
 	// [how often it is scrolled away after it was found, whether it is pressed in the end]
 	for (const [times, pressed] of [[0, false], [1, true], [9, false]] as const) {

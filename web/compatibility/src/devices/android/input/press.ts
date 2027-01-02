@@ -3,7 +3,7 @@
 import type { Rect, Viewport } from '../../../page/contract.ts';
 import { NotPressable, PressCovered, describeControl, type Device, type DeviceInfo, type Point } from '../../device.ts';
 import { armClick, clicked, ClickedElsewhere, pressedAgain } from '../../clicked.ts';
-import { explainMarkers, holdsStill, leftItsPlace, LIFT_EDGE, notDrawnYet, panFor, redrawPartlySeen, resizedMeanwhile, standing, stillAfterKeyboard, untilDrawn, viewMoved, viewText, wentWithPage, type Markers, type Placed } from '../../native.ts';
+import { explainMarkers, holdsStill, leftItsPlace, LIFT_EDGE, middleInSight, notDrawnYet, panFor, redrawPartlySeen, resizedMeanwhile, standing, stillAfterKeyboard, untilDrawn, viewMoved, viewText, wentWithPage, type Markers, type Placed } from '../../native.ts';
 import type { Emulator } from '../adb.ts';
 import type { BrowserApp } from '../browsers.ts';
 import { checkpoint } from '../../../core/lease.ts';
@@ -77,8 +77,8 @@ export class Press {
 		this.#d = device;
 	}
 
-	/** Where the marked control should be on screen, and how far from it to look first. */
-	async #predict(what: string, rect: Rect, viewport: Viewport): Promise<{ at: Point; radius: number }> {
+	/** Where the marked control should be on screen, and how far from it to look first. `again`: at the second look. */
+	async #predict(what: string, rect: Rect, viewport: Viewport, again = false): Promise<{ at: Point; radius: number }> {
 		const scale = viewport.devicePixelRatio * viewport.visual.scale;
 		const radius = Math.max(48, (Math.max(rect.width, rect.height) * scale) / 2 + 32);
 		// `mobile: viewportElementRect` is Appium's, in its web context: a page driven outside Appium
@@ -97,7 +97,13 @@ export class Press {
 				const message = firstLine(error);
 				if (/unknown (command|method)|not (yet )?implemented|unsupported|not a known command/i.test(message))
 					throw Error(`${what}: mobile: viewportElementRect is missing from this Appium driver (${message}): install uiautomator2 10.8 or later`);
-				throw new OutsideView(`${what}: mobile: viewportElementRect failed (${message}): the control is outside the page's view`, { cause: error });
+				if (!again || !middleInSight(rect, viewport))
+					throw new OutsideView(`${what}: mobile: viewportElementRect failed (${message}): the control is outside the page's view`, { cause: error });
+				// Appium went on saying so after the keyboard had gone, of a link in full view on the screen ("Tag NFC", Chrome 138
+				// on Android 9, CI run 53256142926): placed as a page driven outside Appium is. The marks prove the place.
+				const line = `${what}: the driver has it outside the page's view, the page in sight: placed by the page view`;
+				console.log(`::notice title=Placed by the page view::${this.info.browser}: ${line}`);
+				this.#notes.actionNotes.push(line);
 			}
 		}
 		const view = pageView(await this.#d.sessions.tree(), this.#d.pkg());
@@ -190,7 +196,7 @@ export class Press {
 		if (await this.#panTo(name, before)) return this.#prove(what, retried, lifted, resized);
 		let near: { at: Point; radius: number };
 		try {
-			near = await this.#predict(name, before.rect, before.viewport);
+			near = await this.#predict(name, before.rect, before.viewport, retried);
 		} catch (error) {
 			// Sought in view, and out of it a moment later: a sheet still below the screen as it opens, a page
 			// drawn late after its scroll (Custom Tabs on Android 10 and 17, CI run 52878852159). Sought once more
