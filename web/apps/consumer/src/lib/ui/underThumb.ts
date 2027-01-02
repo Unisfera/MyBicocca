@@ -1,5 +1,6 @@
 import type { Attachment } from 'svelte/attachments';
 import { containersHoldFixed, outermostContainer } from './overPage.ts';
+import { onTabBarAside } from './shellBars.ts';
 import {
 	KEYBOARD_OCCLUSION_THRESHOLD_PX,
 	onViewportChange,
@@ -189,6 +190,7 @@ export const underThumb: Attachment<HTMLElement> = (bar) => {
 	window.addEventListener('resize', follow);
 	window.addEventListener('scroll', look, { passive: true });
 	const stopLooks = onViewportChange(look);
+	const stopBar = onTabBarAside(follow);
 	follow();
 	return () => {
 		back();
@@ -198,5 +200,6 @@ export const underThumb: Attachment<HTMLElement> = (bar) => {
 		window.removeEventListener('resize', follow);
 		window.removeEventListener('scroll', look);
 		stopLooks();
+		stopBar();
 	};
 };

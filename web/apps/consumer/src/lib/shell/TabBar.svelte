@@ -72,7 +72,8 @@
 		block-size: var(--tabbar-h);
 		margin-inline: auto;
 		/* Its gap to the screen's edge, or to the page's end. */
-		margin-block-end: calc(var(--chrome-bottom) + max(10px, var(--safe-bottom)));
+		--bar-end: calc(var(--chrome-bottom) + max(10px, var(--safe-bottom)));
+		margin-block-end: var(--bar-end);
 		padding-inline: var(--bar-pad);
 		border-radius: var(--r-xl);
 		background: var(--veil-raised);
@@ -80,6 +81,40 @@
 		backdrop-filter: var(--veil-filter);
 		box-shadow: var(--elev-3), var(--inner-light);
 		view-transition-name: shell-tabbar;
+		--glide: var(--tabbar-comes);
+		--fade: var(--ease-out);
+		transition:
+			translate var(--glide) var(--spring-standard),
+			transform var(--glide) var(--spring-standard),
+			opacity var(--glide) var(--fade);
+	}
+
+	/*
+	 * Aside while the page is read on (barHides.ts): out of the window with its shadow, and not seen
+	 * through the browser's own bar. It takes no finger, but is still read out, and the focus brings it back.
+	 */
+	:global(html[data-tab-bar-aside]) .tabbar {
+		--glide: var(--tabbar-goes);
+		/* Late: it is seen to slide away, not to vanish. */
+		--fade: var(--ease-in);
+		--away: calc(100% + var(--bar-end) + 24px);
+		translate: 0 var(--away);
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	/* No movement: it fades where it stands. */
+	@media (prefers-reduced-motion: reduce) {
+		.tabbar {
+			transition: opacity var(--dur-base) var(--ease-out);
+		}
+
+		:global(html[data-tab-bar-aside]) .tabbar {
+			transition:
+				opacity var(--dur-base) var(--ease-out),
+				translate 0s var(--dur-base),
+				transform 0s var(--dur-base);
+		}
 	}
 
 	.unpinned {

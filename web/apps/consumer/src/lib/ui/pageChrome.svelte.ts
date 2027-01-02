@@ -136,6 +136,19 @@ export class PageChrome {
 		return once(() => untrack(() => this.#tabBarHidden--));
 	}
 
+	#tabBarStays = $state(0);
+
+	/** A sheet of the page stands under the phone's tab bar and is laid out by it: the bar stays as it scrolls. */
+	get tabBarStays(): boolean {
+		return this.#tabBarStays > 0;
+	}
+
+	/** Keeps it until the returned release is called. Untracked, as above. */
+	holdTabBarInPlace(): () => void {
+		untrack(() => this.#tabBarStays++);
+		return once(() => untrack(() => this.#tabBarStays--));
+	}
+
 	#fill = $state(0);
 	#fillViewport = $state(0);
 

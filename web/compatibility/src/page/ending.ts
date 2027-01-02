@@ -2,6 +2,7 @@
 import { collect, describe, frames, ownText, pause, scrollWindow, shown, styleOf } from './dom.ts';
 import type { AuditFinding } from './findings.ts';
 import { fixedPart, uncut } from './fixed.ts';
+import { tabBar, tabBarTop } from './tabBar.ts';
 
 /** Where the part of an element that its boxes let show ends: a list that scrolls in a box ends with it. */
 function shownEnd(e: Element, main: Element) {
@@ -77,7 +78,8 @@ function lastOf(texts: Element[]): Element | undefined {
 export function* endOutOfReach(): Generator<AuditFinding> {
 	const html = document.documentElement;
 	scrollWindow({ top: html.scrollHeight });
-	const bar = [...document.querySelectorAll('[data-shell-tabbar]')].find(shown);
+	// Aside or there: at the page's end it is there, and must cover none of it.
+	const bar = tabBar();
 	const main = document.querySelector('main');
 	if (!main) return;
 	const texts = textsOf(main).filter((e) => !inBar(e, main));
@@ -87,7 +89,7 @@ export function* endOutOfReach(): Generator<AuditFinding> {
 	// cuts a little of its letters' box as well, and a text for screen readers is 1 px wide.
 	const hidden = (): 'under the tab bar' | 'cut off' | undefined => {
 		const r = last!.getBoundingClientRect();
-		if (r.bottom > bar!.getBoundingClientRect().top + 1) return 'under the tab bar';
+		if (r.bottom > tabBarTop(bar!) + 1) return 'under the tab bar';
 		const left = uncut(r, last!.parentElement!, main);
 		return left.width > 1 && left.height < 0.6 * Math.min(r.height, 16) ? 'cut off' : undefined;
 	};

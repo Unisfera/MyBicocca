@@ -5,6 +5,7 @@ import { desktopSite } from './width.ts';
 import { FIREFOX } from './firefoxPlace.ts';
 import { COLUMN, DOWN, marked, transitioning } from './marks.ts';
 import { BAND, middleReached, reachableColumn } from './place.ts';
+import { tabBarComes } from './tabBar.ts';
 
 /** Whether a popover is shown where the browser knows `:popover-open`. */
 function openPopover(e: Element) {
@@ -93,7 +94,8 @@ function searched(where: Within | undefined): Document[] {
 /**
  * Finds the control a person would press, and marks it. By default the page's own document is searched
  * first, and a control only a same-origin frame of it holds (a mirrored sign-in page) is found there;
- * `within` narrows that to the page, or to the frames it selects. Busy while a view transition runs.
+ * `within` narrows that to the page, or to the frames it selects. Busy while a view transition runs, and while the
+ * app's tab bar comes back for a control of its own: aside, it is had back by a scroll up, as a person does.
  */
 export function seek(what: { css: string; text?: string; within?: Within }): Sought {
 	for (const doc of documents())
@@ -103,7 +105,7 @@ export function seek(what: { css: string; text?: string; within?: Within }): Sou
 			old.removeAttribute(DOWN);
 			old.removeAttribute(BAND);
 		}
-	if (transitioning()) return 'busy';
+	if (transitioning() || tabBarComes(what.css)) return 'busy';
 	let sought: Sought = 'missing';
 	for (const doc of searched(what.within)) {
 		sought = seekIn(doc, what);

@@ -1,10 +1,11 @@
 // The browser's own bars: as the page is swiped up and down they fold and come back, and in each of the
-// three states (as it opened, swiped up, swiped down) the app's tab bar is pressable, measured and
-// pictured, the picture showing the page drawn (drawn.ts); then a tab leads where it says. And every
-// position the browser lets its address or tab bar take on this screen (config/schema.ts's
-// barPositions: Chrome and Firefox on phone-sized Android screens; Safari's tab bar on iPhone and
-// iPad; Firefox's toolbar on iOS) gets the dialog used in it, the configuration's own position put
-// back when the scenario ends. And on one phone the page's end with a bar that stays: Firefox started again.
+// three states (as it opened, swiped up, swiped down) the page is measured and pictured, the picture showing it
+// drawn (drawn.ts), and the app's tab bar is pressable, or aside where the page was swiped up (it then leaves its
+// place to the page); then a tab leads where it says. And every position the browser lets its address or tab bar
+// take on this screen (config/schema.ts's barPositions: Chrome and Firefox on phone-sized Android screens; Safari's
+// tab bar on iPhone and iPad; Firefox's toolbar on iOS) gets the dialog used in it, the configuration's own
+// position put back when the scenario ends. And on one phone the page's end with a bar that stays: Firefox started
+// again.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { whole } from '../../config/parts.ts';
@@ -79,9 +80,13 @@ area((c) => {
 			await settled(d);
 			// Pulling a short page down can make the browser load it again.
 			await until(() => d.call('pending', [], { again: true }), (s) => s === true, 'the page', 30_000);
-			const shown = await inspect(d, tabs ? nav : undefined);
+			// Read on, the app's own bar goes aside and leaves its place to the page, whole; back up, it is there again.
+			const bar = await d.call('tabBarState', []);
+			if (bar.aside && state !== 'up') throw Error(`${state}: the tab bar is aside`);
+			if (bar.aside && bar.inWindow) throw Error(`${state}: the tab bar is aside, and a part of it still over the page`);
+			const shown = await inspect(d, tabs && !bar.aside ? nav : undefined);
 			const bars = await d.bars.measure();
-			states.push(`${state}: page ${Math.round(shown.height)}px high at ${Math.round(shown.top)}, bars ${bars.top}/${bars.bottom}px`);
+			states.push(`${state}: page ${Math.round(shown.height)}px high at ${Math.round(shown.top)}, bars ${bars.top}/${bars.bottom}px${bar.aside ? ', the tab bar aside' : ''}`);
 			const file = join(folder, `${state}.png`);
 			const { png, note } = await drawnPicture(`the bars ${state}`, () => screenLook(d, measure), (blank) => writeFile(file, blank), false);
 			if (note) t.diagnostic(note);

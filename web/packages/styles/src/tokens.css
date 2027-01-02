@@ -365,6 +365,13 @@
 		--navigation-pane-padding: var(--sp-3);
 		--topbar-h: 56px;
 		--tabbar-h: 64px;
+		/*
+		 * How far down goes what stands over the phone's tab bar while that is aside (AppShell
+		 * `data-tab-bar-aside`), and how long all of it takes: together, going a little quicker than coming back.
+		 */
+		--tabbar-freed: calc(var(--tabbar-h) + max(10px, var(--safe-bottom)) - var(--safe-bottom));
+		--tabbar-goes: 240ms;
+		--tabbar-comes: var(--dur-slow);
 		--rail-w: 80px;
 		--sidebar-w: 256px;
 		--safe-top: env(safe-area-inset-top, 0px);

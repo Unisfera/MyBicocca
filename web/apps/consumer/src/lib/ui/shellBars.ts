@@ -27,6 +27,17 @@ export const onBarsUnpinned = (listener: () => void) => onRoot(UNPINNED, listene
  */
 export const onTabBar = (listener: () => void) => onRoot('data-tab-bar', listener);
 
+const ASIDE = 'data-tab-bar-aside';
+
+/**
+ * Calls `listener` with whether the phone's tab bar stands aside, whenever that changes, until the
+ * function returned is called: it goes as the page is read on, and comes back (barHides.ts).
+ */
+export const onTabBarAside = (listener: (aside: boolean) => void) =>
+	onRoot(ASIDE, () => listener(tabBarAside()));
+
+export const tabBarAside = () => document.documentElement.hasAttribute(ASIDE);
+
 /**
  * What the shell's bars take of a page they are pinned over, in px, whether they are now or not
  * (`barsUnpinned`): unpinned, a bar keeps its height, and the tab bar the margin that is its gap to the
@@ -45,7 +56,7 @@ export function barsTake(): number {
 /**
  * What they cover of the visible area now, in px: the top bar above, the tab bar below, less what the
  * keyboard hides of them. Nothing while they are unpinned: they are then part of the page, in sight or
- * not as it scrolls.
+ * not as it scrolls. A tab bar that stands aside counts as if it were there: it is back at any moment.
  */
 export function barsCover(): number {
 	if (barsUnpinned()) return 0;
@@ -57,8 +68,9 @@ export function barsCover(): number {
 	const { top, tabs } = shellBars();
 	const above = top?.getBoundingClientRect();
 	const below = tabs?.getBoundingClientRect();
+	const moved = tabs && below && tabBarAside() ? below.top - tabs.offsetTop : 0;
 	return (
 		(above?.height ? Math.max(0, above.bottom - start) : 0) +
-		(below?.height ? Math.max(0, end - below.top) : 0)
+		(below?.height ? Math.max(0, end - below.top + moved) : 0)
 	);
 }

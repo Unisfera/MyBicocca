@@ -558,6 +558,7 @@
 	<div
 		class="scroller"
 		data-tab-scroll="calendar"
+		data-scrolls-page
 		tabindex="-1"
 		role="region"
 		aria-label={label}

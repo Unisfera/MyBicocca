@@ -13,6 +13,7 @@ import { sideways, widerThanShown } from './width.ts';
 import { look, sticks, stillClear } from './reach.ts';
 import { barUnderWindow, endOutOfReach } from './ending.ts';
 import { adrift, headingsCovered, same } from './fixed.ts';
+import { tabBarBack } from './tabBar.ts';
 
 /** The box `e` scrolls in or, `position: sticky`, sticks to; none where that is the window. */
 function scroller(e: Element): Element | null {
@@ -200,6 +201,8 @@ export async function audit(scope?: string | null, bareBox = false): Promise<Aud
 	const root = scope ? document.querySelector(scope) : (topLayer()?.element ?? document.body);
 	if (!root) return [{ rule: 'missing', scope: String(scope) }];
 	couldNotRead();
+	// After a finger's swipe the tab bar is aside: every check is of the page with it over the page.
+	if (root === document.body) await tabBarBack();
 	problems.push(
 		...collect('the width of the page', () => [sideways()]),
 		...collect('the width of the screen', widerThanShown),

@@ -38,7 +38,7 @@ describe('roomAtEnd', () => {
 	beforeEach(() => {
 		style.scrollPaddingBlockEnd = '';
 		Object.assign(barStyle, { bottom: '0px', position: 'sticky' });
-		vi.stubGlobal('document', { documentElement: { style } });
+		vi.stubGlobal('document', { documentElement: { style, hasAttribute: () => false } });
 		vi.stubGlobal('window', new EventTarget());
 		vi.stubGlobal('ResizeObserver', SizeObserver);
 		vi.stubGlobal('MutationObserver', Observer);

@@ -43,6 +43,7 @@ import { closeSheet, closer, depth, dialogPlaces, layer, lowerSheet, lowest, ope
 import { iconSize, lineWidths, rootSize, smallTexts, textSize } from './textSize.ts';
 import { screenful, textSpacing } from './spacing.ts';
 import { sweep } from './sweep.ts';
+import { tabBarState } from './tabBar.ts';
 import { translate } from './translate.ts';
 import { contentTexts, mainHeading, mainTexts, plainTexts } from './words.ts';
 
@@ -64,6 +65,7 @@ export const api = {
 	onePlace,
 	onePlaceStill,
 	endAsLeft,
+	tabBarState,
 	inReach,
 	panFrom,
 	url,

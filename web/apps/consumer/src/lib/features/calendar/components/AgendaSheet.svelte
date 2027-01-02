@@ -6,6 +6,7 @@
 	import type { IconPlace, TextPlace } from '#lib/ui/labelRoom.ts';
 	import { askWindow } from '#lib/ui/leastWindow.ts';
 	import { overPage } from '#lib/ui/overPage.ts';
+	import { getPageChrome, hasPageChrome } from '#lib/ui/pageChrome.svelte.ts';
 	import { barsUnpinned, onBarsUnpinned, onTabBar } from '#lib/ui/shellBars.ts';
 	import { agendaDrag } from './agendaDrag.ts';
 	import {
@@ -170,6 +171,10 @@
 		if (asked && !barsUnpinned()) askWindow(asked);
 	});
 	$effect(() => () => askWindow(0));
+
+	/* It is as high as what it shows over the tab bar. */
+	const chrome = hasPageChrome() ? getPageChrome() : undefined;
+	$effect(() => chrome?.holdTabBarInPlace());
 
 	$effect(() => {
 		collapsed = low;

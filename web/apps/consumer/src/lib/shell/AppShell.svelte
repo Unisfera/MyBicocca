@@ -31,6 +31,7 @@
 	import { palettes, theme, themeModes, type Palette } from '#lib/ui/theme.svelte.ts';
 	import TopBar from './TopBar.svelte';
 	import { barsAside, KeyboardReference, keyboardUp } from './barsAside.ts';
+	import { followBarHides } from './barHides.ts';
 	import { followBarRoom } from './barRoom.ts';
 	import { compact, expanded } from '#lib/ui/media.ts';
 	import { isTypingTarget } from '#lib/ui/platform.ts';
@@ -154,6 +155,26 @@
 	$effect(() => {
 		document.documentElement.toggleAttribute('data-tab-bar', tabBar);
 		return () => document.documentElement.removeAttribute('data-tab-bar');
+	});
+	/*
+	 * Pinned over the page, it gives its room free while the page is read on, and comes back as it is
+	 * scrolled up (`followBarHides`). The styles move it, and with it what stands over it
+	 * (`--tabbar-freed`, tokens.css); nothing is laid out anew.
+	 */
+	let aside = $state(false);
+	let barHides: ReturnType<typeof followBarHides> | undefined;
+	$effect(() => {
+		if (!tabBar || unpinned || chrome.tabBarStays || chrome.fill === 'viewport') return;
+		const followed = (barHides = followBarHides((now) => (aside = now)));
+		return () => {
+			followed.stop();
+			barHides = undefined;
+		};
+	});
+	afterNavigate(() => barHides?.show());
+	$effect(() => {
+		document.documentElement.toggleAttribute('data-tab-bar-aside', aside);
+		return () => document.documentElement.removeAttribute('data-tab-bar-aside');
 	});
 
 	let band = $state<BandStatus>(network.online ? 'online' : 'offline');

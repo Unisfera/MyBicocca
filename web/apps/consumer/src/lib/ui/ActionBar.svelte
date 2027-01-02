@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { glideWithTabBar } from './glideWithTabBar.ts';
 	import { overPage } from './overPage.ts';
 	import { pinIfRoom } from './pinIfRoom.ts';
 	import { roomAtEnd } from './roomAtEnd.ts';
@@ -62,6 +63,7 @@
 	{@attach pinIfRoom(GAP)}
 	{@attach roomAtEnd(more)}
 	{@attach foot && overPage}
+	{@attach !foot && glideWithTabBar}
 >
 	{@render notice?.()}
 	<div class="row">
@@ -80,13 +82,19 @@
 	.bar {
 		--bar-pad: 10px;
 		position: sticky;
-		inset-block-end: calc(var(--shell-inset-bottom) + 10px);
+		--bar-end: calc(var(--shell-inset-bottom) + 10px);
+		inset-block-end: var(--bar-end);
 		z-index: var(--z-sticky);
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		border-radius: var(--r-xl);
 		background: var(--surface-raised);
 		box-shadow: var(--elev-3), var(--inner-light);
+	}
+
+	/* In the place the tab bar gives free (`glideWithTabBar`). */
+	:global(html[data-tab-bar-aside]) .bar:not(:global([data-unpinned])) {
+		inset-block-end: calc(var(--bar-end) - var(--tabbar-freed));
 	}
 
 	.row {

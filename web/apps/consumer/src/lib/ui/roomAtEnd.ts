@@ -1,5 +1,5 @@
 import type { Attachment } from 'svelte/attachments';
-import { onBarsUnpinned } from './shellBars.ts';
+import { onBarsUnpinned, onTabBarAside } from './shellBars.ts';
 
 /**
  * A bar pinned over the page's end keeps its height free in the page's scroll padding: what the
@@ -28,11 +28,13 @@ export function roomAtEnd(more = 8): Attachment<HTMLElement> {
 		// Its style too: where it stands is written there (underThumb), and how much of it stays (the quiz's).
 		pinned.observe(bar, { attributeFilter: ['data-unpinned', 'style'] });
 		const stopBars = onBarsUnpinned(update);
+		const stopAside = onTabBarAside(update);
 		window.addEventListener('resize', update);
 		return () => {
 			size.disconnect();
 			pinned.disconnect();
 			stopBars();
+			stopAside();
 			window.removeEventListener('resize', update);
 			root.style.scrollPaddingBlockEnd = before;
 		};

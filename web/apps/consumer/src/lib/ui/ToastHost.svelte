@@ -355,6 +355,13 @@
 		overflow: visible;
 		background: none;
 		pointer-events: none;
+		transition: translate var(--toast-move, var(--tabbar-comes)) var(--spring-standard);
+	}
+
+	/* Down with the tab bar and the page's buttons, and up again. */
+	:global(html[data-tab-bar-aside]) .toaster {
+		translate: 0 var(--tabbar-freed);
+		transition-duration: var(--toast-move, var(--tabbar-goes));
 	}
 
 	/* At once, not as its toasts fade away. */
@@ -418,6 +425,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.toaster,
 		.stack {
 			transition: none;
 		}

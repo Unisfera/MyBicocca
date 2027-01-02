@@ -15,7 +15,8 @@
 	import { expanded } from './media.ts';
 	import { overPage } from './overPage.ts';
 	import type { PopoverTriggerProps } from './Popover.svelte';
-	import { onBarsUnpinned, onTabBar, shellBars } from './shellBars.ts';
+	import { ScrollTurn } from './scrollTurn.ts';
+	import { onBarsUnpinned, onTabBar, onTabBarAside, shellBars, tabBarAside } from './shellBars.ts';
 	import { tooltip } from './tooltip.svelte.ts';
 	import { internalHref, type Href, type Icon } from './types.ts';
 
@@ -69,12 +70,15 @@
 	const link = $derived(internalHref(href));
 	/** Down the page the button folds to its icon, out of the reader's way; back up, it unfolds. */
 	let scrolledDown = $state(false);
+	/** The tab bar stands aside, also where the page's own box scrolls: folded, it goes down into the free place. */
+	let barAside = $state(tabBarAside());
+	$effect(() => onTabBarAside((aside) => (barAside = aside)));
 	let tight = $state(false);
 	/** In a low window it stands beside the tab bar instead of above it. */
 	let beside = $state(false);
 	/** It has found its place: until then it takes it at once, not seen folding as the page opens. */
 	let settled = $state(false);
-	const folded = $derived(secondary || scrolledDown || tight);
+	const folded = $derived(secondary || scrolledDown || barAside || tight);
 	const hidden = $derived(fade >= 0.9);
 	const accessibleLabel = $derived(
 		folded ? (flagged && flaggedHint ? `${label} · ${flaggedHint}` : label) : undefined
@@ -84,18 +88,11 @@
 	);
 
 	function foldOnScroll() {
-		let last = window.scrollY;
-		return on(
-			window,
-			'scroll',
-			() => {
-				const y = window.scrollY;
-				if (Math.abs(y - last) < 8) return;
-				scrolledDown = y > last && y > 0;
-				last = y;
-			},
-			{ passive: true }
-		);
+		// As the tab bar goes and comes back (barHides.ts), so that the two are one movement.
+		const turn = new ScrollTurn(window.scrollY);
+		return on(window, 'scroll', () => (scrolledDown = turn.to(Math.max(0, window.scrollY))), {
+			passive: true
+		});
 	}
 
 	/** Told on only where it moved: `clearOf` may be made from it, and a new one measures again. */
@@ -251,10 +248,28 @@
 		white-space: nowrap;
 		touch-action: manipulation;
 		transform-origin: bottom right;
+		--fab-glide: var(--tabbar-comes);
 		transition:
 			padding var(--dur-base) var(--ease-out),
 			background-color var(--dur-fast) var(--ease-out),
-			transform var(--dur-spring) var(--spring-pop);
+			transform var(--dur-spring) var(--spring-pop),
+			translate var(--fab-glide) var(--spring-standard);
+	}
+
+	/* Down into the place the tab bar gives free, with it; level with the bar it stands there already. */
+	:global(html[data-tab-bar-aside]) .fab:not(.beside) {
+		--fab-glide: var(--tabbar-goes);
+		translate: 0 var(--tabbar-freed);
+	}
+
+	/* Moved by its transform there, which must not overshoot the window's edge. */
+	@supports not (translate: 0) {
+		.fab {
+			transition:
+				padding var(--dur-base) var(--ease-out),
+				background-color var(--dur-fast) var(--ease-out),
+				transform var(--fab-glide) var(--spring-standard);
+		}
 	}
 
 	.fab.faded {
@@ -290,8 +305,9 @@
 		overflow: hidden;
 		max-inline-size: 16em;
 		padding-inline-start: var(--fab-gap);
+		/* It unfolds while the button comes up with the tab bar: most of this width is more than it needs. */
 		transition:
-			max-inline-size var(--dur-base) var(--ease-out),
+			max-inline-size var(--tabbar-comes) var(--ease-in-out),
 			padding var(--dur-base) var(--ease-out),
 			opacity var(--dur-fast) var(--ease-out);
 	}
@@ -335,6 +351,8 @@
 	}
 
 	.folded .label {
+		transition-duration: var(--dur-base), var(--dur-base), var(--dur-fast);
+		transition-timing-function: var(--ease-out);
 		max-inline-size: 0;
 		padding-inline-start: 0;
 		opacity: 0;
@@ -356,7 +374,7 @@
 
 	.fab:not(.unavailable, .faded):active {
 		transform: scale(0.96);
-		transition-duration: var(--dur-base), var(--dur-fast), var(--dur-instant);
+		transition-duration: var(--dur-base), var(--dur-fast), var(--dur-instant), var(--fab-glide);
 	}
 
 	.fab:focus-visible {
