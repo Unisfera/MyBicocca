@@ -60,6 +60,8 @@ import it.attendance100.mybicocca.core.os.rememberHapticManager
  *
  * @param subtitleChip wraps a clickable [subtitle] in a compact rounded tonal container with a
  * dropdown chevron so context-switch subtitles visibly read as interactive controls.
+ * @param subtitleWraps lets a plain [subtitle] take as many lines as it needs, as in large text,
+ * instead of ending it with an ellipsis.
  * @param showBack whether this page offers the header back arrow. Pages at depth 0 never do;
  * deeper pages hide it when back is not a meaningful action (e.g. an in-flight submission or a
  * terminal result page).
@@ -76,6 +78,7 @@ data class SheetHeaderSpec(
     val showBack: Boolean = true,
     val onBack: (() -> Unit)? = null,
     val trailing: (@Composable () -> Unit)? = null,
+    val subtitleWraps: Boolean = false,
 )
 
 /**
@@ -329,7 +332,7 @@ private fun HeaderTexts(spec: SheetHeaderSpec, modifier: Modifier) {
                         text = sub,
                         style = MaterialTheme.typography.labelMedium,
                         color = scheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (spec.subtitleWraps) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = onSubtitleClick
                             ?.let { Modifier.clickable(onClick = { haptic.tap(); it() }) }

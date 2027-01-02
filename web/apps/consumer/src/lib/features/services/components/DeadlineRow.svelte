@@ -425,6 +425,11 @@
 		flex-shrink: 1;
 	}
 
+	:global(html[data-large-text]) .career {
+		overflow-wrap: anywhere;
+		white-space: normal;
+	}
+
 	:global(html[data-large-text]) .kicker {
 		letter-spacing: 0.02em;
 	}

@@ -20,21 +20,19 @@ export function policy(host: string) {
 	].join('; ');
 }
 
-/** The icon app.html names (`<link rel="icon">`), which an older Chromium may ask for after its page has gone. */
+/** The icon app.html names (`<link rel="icon">`), which Chromium may ask for after its page has gone. */
 export const APP_ICON = '/favicon-32.png';
 
-/** The newest Chromium seen asking a left page's icon from the page after it: Chrome 91 (CI runs 52456123524, 52496071882), Edge 119 (52878852159). */
-const OLD_CHROMIUM = 119;
-
 /**
- * Whether a stopped request is the browser's own, not a page's: an old Chromium (OLD_CHROMIUM or older, by its user agent)
- * asks, from the suite's blank page that took the app's place, for the icon of the app's page that left, on one of
- * the suite's own hosts. The app's page is gone by then, and the blank page names no icon (builds.ts). The same
- * request from an app page, another icon, another host or another browser stays a failure.
+ * Whether a stopped request is the browser's own, not a page's: a Chromium (by its user agent) asks, from the suite's
+ * blank page that took the app's place, for the icon of the app's page that left, on one of the suite's own hosts.
+ * The app's page is gone by then, and the blank page has nothing of the app and an empty icon of its own (builds.ts).
+ * Seen in Chrome 91 (CI runs 52456123524, 52496071882), Edge 119 (52878852159) and Edge 120 (53256142926), by luck
+ * of the moment, so no version is named as the last. The same request from an app page, another icon, another host
+ * or another browser stays a failure.
  */
 export function leftPageIcon(report: { address: string; page: string }, agent: string | undefined, hosts: readonly string[]): boolean {
-	const chrome = /Chrome\/(\d+)\./.exec(agent ?? '');
-	if (!chrome || Number(chrome[1]) > OLD_CHROMIUM) return false;
+	if (!/Chrome\/\d+\./.test(agent ?? '')) return false;
 	try {
 		const page = new URL(report.page);
 		const address = new URL(report.address);

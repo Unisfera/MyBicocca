@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closeTabs, inNoTab, numbersTabs, TabStuck, type TabDriver } from './closeTabs.ts';
+import { closeTabs, inNoTab, numbersTabs, pagesSaid, tabsBeside, TabStuck, type TabDriver } from './closeTabs.ts';
 import { afterRebuild } from './page.ts';
 
 const DIED = 'session deleted';
@@ -107,6 +107,19 @@ test("a page Chrome keeps in no tab is not taken for a tab a scenario opened", (
 	assert.deepEqual(inNoTab([page(main, ''), page(kept, '')], main, [kept]), []);
 	assert.deepEqual(inNoTab([page(kept, '')], main, [kept]), []);
 	for (const unread of [undefined, null, {}, 'no answer', [null]]) assert.deepEqual(inNoTab(unread, main, [kept], true), []);
+});
+
+test('a driver that begins on a page in no tab is sent to the tab, and one on a tab stays', () => {
+	const [tab, kept] = ['2D583416711892F07C0CFAF815B736BC', '1F454468E58F27428D08821CCFDDC66A'];
+	const page = (id: string) => ({ id, type: 'page', url: '' });
+	const list = [page(kept), page('0')];
+	assert.deepEqual(tabsBeside(list, kept, [kept, tab]), [tab]);
+	assert.equal(tabsBeside(list, tab, [kept, tab]), undefined, 'on the tab');
+	assert.deepEqual(tabsBeside(list, kept, [kept]), [], 'the tab is not there yet');
+	assert.equal(tabsBeside([page(tab), page(kept)], kept, [kept, tab]), undefined, 'a browser that gives its tabs no numbers');
+	for (const unread of [undefined, {}, [null]]) assert.equal(tabsBeside(unread, kept, [kept, tab]), undefined);
+	assert.equal(pagesSaid([page('0')], [tab]), `page 0 ; the driver's handles: ${tab}`);
+	assert.equal(pagesSaid(undefined, []), "no list; the driver's handles: ");
 });
 
 test('a page in no tab is not followed for the tab the browser builds again, also while it is alone', () => {

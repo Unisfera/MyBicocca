@@ -1,5 +1,4 @@
 <script lang="ts">
-	import IconMapPin from '~icons/ph/map-pin';
 	import { errorMessage } from '#lib/data/errorMessage.ts';
 	import type { Query } from '#lib/data/query.svelte.ts';
 	import Pieces from '#lib/ui/Pieces.svelte';
@@ -10,15 +9,17 @@
 	import ErrorState from '#lib/ui/ErrorState.svelte';
 	import FilterChip from '#lib/ui/FilterChip.svelte';
 	import { LoadingGate } from '#lib/ui/loadingGate.svelte.ts';
+	import { compact } from '#lib/ui/media.ts';
 	import type { BuildingData } from '../buildingData.svelte.ts';
 	import type { Building } from '../catalog.ts';
 	import { floorLabel } from '../labels.ts';
-	import { directionsHref, mapHref } from '../links.ts';
+	import { mapHref } from '../links.ts';
 	import { buildingName, buildingTitle } from '../names.ts';
 	import { groupByFloor, type RoomsCatalog } from '../rooms.ts';
 	import { buildingPlaceId } from '../search.ts';
 	import { getMapView } from '../view.svelte.ts';
 	import AliasBadge from './AliasBadge.svelte';
+	import Directions from './Directions.svelte';
 	import GroupHead from './GroupHead.svelte';
 	import Level from './Level.svelte';
 	import LevelHeader from './LevelHeader.svelte';
@@ -76,23 +77,17 @@
 >
 	{#snippet head()}
 		<LevelHeader
-			title={buildingName(building)}
+			title={compact.current ? buildingTitle(building) : buildingName(building)}
 			subtitle={`${building.address}, ${building.city}`}
-			back={{ href: mapHref(view.filter), label: m.map_back_to_buildings() }}
+			back={{
+				href: mapHref(view.filter),
+				label: m.map_back_to_buildings(),
+				hint: m.map_back_to_buildings_hint()
+			}}
 			level={open === undefined ? 1 : 2}
 		>
 			{#snippet leading()}<AliasBadge {building} size="lg" />{/snippet}
-			{#snippet actions()}
-				<Button
-					variant="tonal"
-					size="sm"
-					icon={IconMapPin}
-					href={directionsHref(building)}
-					label={m.map_directions_hint({ building: buildingTitle(building) })}
-				>
-					{m.map_directions()}
-				</Button>
-			{/snippet}
+			{#snippet actions()}<Directions {building} />{/snippet}
 		</LevelHeader>
 	{/snippet}
 

@@ -71,6 +71,12 @@ export function panFor({ rect, viewport: { innerWidth, innerHeight, visual } }: 
 	return Math.abs(pan.x) > 1 || Math.abs(pan.y) > 1 ? pan : null;
 }
 
+/** Whether the middle of a control is in the part of the page the screen shows, as the page has it. */
+export const middleInSight = (rect: Rect, { visual: v }: Viewport) => {
+	const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+	return x > v.offsetLeft && x < v.offsetLeft + v.width && y > v.offsetTop && y < v.offsetTop + v.height;
+};
+
 /** Whether the page view moved or changed size between two looks: its visual viewport's place or height. */
 export function viewMoved(a: Viewport, b: Viewport) {
 	return (

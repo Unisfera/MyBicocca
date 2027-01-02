@@ -25,8 +25,9 @@ import { APPIUM_HOME, installAppium } from '../../setup/appium.ts';
 import { Abandoned } from '../device.ts';
 import { bundleOf } from './capabilities.ts';
 import { checked } from './lease.ts';
-import { answered, beforeBrowser, firstStart, run, simctl, until, xcrun } from './shell.ts';
+import { beforeBrowser, firstStart, run, simctl, until, xcrun } from './shell.ts';
 import { deniesCamera, denyCamera, forgetSitesIn } from './sitePreferences.ts';
+import { booted, firstBoot } from './firstBoot.ts';
 import { beforeBoot, heavy, settle, switchOff, writeLoadOff } from './loadOff.ts';
 import {
 	APPS,
@@ -126,10 +127,16 @@ async function provisionOnce(target: IosTarget): Promise<Provisioned> {
 	const runtime = await ensureRuntime(target.version, xcode);
 	const wda = await buildWda();
 	const app = await browserApp(target);
-	const udid = await createSimulator(target);
-	// Before the first boot, or not at all: a runtime whose folder is not known fails here.
-	const switched = heavy(target.version) ? switchOff(udid, runtime.runtimeRoot) : undefined;
-	await boot(udid, target, { switched });
+	let switched: string | undefined;
+	const udid = await firstBoot(
+		async () => {
+			const made = await createSimulator(target);
+			// Before the first boot, or not at all: a runtime whose folder is not known fails here.
+			switched = heavy(target.version) ? switchOff(made, runtime.runtimeRoot) : undefined;
+			return made;
+		},
+		(made, which) => boot(made, target, { switched, which })
+	);
 	if (app) await simctl(udid).installApp(app);
 	if (target.browser === 'wkwebview' || target.browser === 'sfsafariviewcontroller') await startsOnce(udid, target, APPS[target.browser]);
 	await configure(udid, target);
@@ -346,16 +353,14 @@ async function createSimulator(target: IosTarget): Promise<string> {
 }
 
 /**
- * Boots and waits until SpringBoard accepts app launches (before XCTest starts): 20 minutes at most at
- * the first boot, 10 at a restart. The first boot of a runtime just downloaded builds its caches for
- * minutes: an iPad's on iOS 26.0 was not done after 10 twice, and provisioning's second try deleted the
- * simulator and began again from nothing (ios-26.0-tablet-1-part2, CI run 51976516744). How long the
- * boot took is said, and at the first one what was `switched` off before it.
+ * Boots and waits until SpringBoard accepts app launches (before XCTest starts), BOOT_MS at most, at the first
+ * boot and at a restart. How long the boot took is said, `which` boot it was, and at the first one what was
+ * `switched` off before it.
  */
 async function boot(
 	udid: string,
 	target: IosTarget,
-	{ switched = 'What no page test needs stays switched off', settleMs = 8 * 60_000, beforeMs = 5 * 60_000, bootMs = 20 * 60_000 }: { switched?: string; settleMs?: number; beforeMs?: number; bootMs?: number }
+	{ switched = 'What no page test needs stays switched off', which = 'a restart', settleMs = 8 * 60_000, beforeMs = 5 * 60_000 }: { switched?: string; which?: string; settleMs?: number; beforeMs?: number }
 ) {
 	const s = sim(udid);
 	const relieved = heavy(target.version);
@@ -370,8 +375,8 @@ async function boot(
 		if (!/current state: Booted/i.test(error.message)) throw error;
 	});
 	const started = Date.now();
-	await answered("The simulator's boot", bootMs, () => s.startBootMonitor({ timeout: bootMs, shouldPreboot: true }));
-	console.log(`The simulator booted in ${Math.round((Date.now() - started) / 1000)} s`);
+	await booted(udid, join(temp(), `boot-${udid}.txt`));
+	console.log(`The simulator booted in ${Math.round((Date.now() - started) / 1000)} s (${which})`);
 	// The machine is let settle before Safari, WebDriverAgent and the first page (loadOff.ts).
 	if (relieved) {
 		lines.push(`The machine ${await settle(undefined, settleMs)}`);
@@ -395,10 +400,10 @@ export async function reboot(udid: string, target: IosTarget) {
 		const device = Object.values(await s.getDevices()).flat().find((d) => d.udid === udid);
 		return !device || /shutdown/i.test(device.state);
 	});
-	// A restart has 20 minutes in all (suite/context.ts RESTART_TIMEOUT), the boot itself up to 10 of them:
+	// A restart has 20 minutes in all (suite/context.ts RESTART_TIMEOUT), the boot itself up to 6 of them:
 	// 3 before the boot (the 1-minute load falls by e a minute at best: from 170 to 6 takes 3.3) and 1 after,
 	// not 5 and 8 as at the first boot.
-	await boot(udid, target, { settleMs: 60_000, beforeMs: 3 * 60_000, bootMs: 10 * 60_000 });
+	await boot(udid, target, { settleMs: 60_000, beforeMs: 3 * 60_000 });
 	await configure(udid, target);
 }
 

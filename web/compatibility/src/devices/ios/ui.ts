@@ -995,6 +995,17 @@ export async function resizeWindow(ui: Native, dx: number, dy: number, screen: S
 	}
 }
 
+/** Whether SpringBoard draws the corner windows are resized by (iPadOS 26 and later): apps are in windows now. */
+export async function windowCorner(ui: Native): Promise<boolean> {
+	await ui.native();
+	await turnTo(ui, 'com.apple.springboard');
+	try {
+		return (await displayed(ui, GRABBER)).length > 0;
+	} finally {
+		await turnTo(ui, 'auto');
+	}
+}
+
 /** The browser's window on the screen (iPadOS 26 and later), where XCUITest's own frame has it at 0,0. */
 export async function windowCard(ui: Native, screen: Size): Promise<Rect> {
 	await ui.native();
@@ -1026,12 +1037,34 @@ export async function shutSidebar(ui: Native) {
 	await untilSeen(async () => !(await displayed(ui, SIDEBAR_OPEN)).length || undefined, { limit: 5000, every: 250, late: () => new DeviceFault("Safari's sidebar did not shut for its button") });
 }
 
-/** Drags the browser's window by the strip above its bar, clear of the buttons in it, and gives where it is. */
+/**
+ * How high the status bar is, and where its words at the left end at the latest: the app gone back to, the time, the date,
+ * the app's name. Firefox's ended at 340 with "Settings" before them, at 1:34 PM on Sat Jan 2; a longer day takes more.
+ */
+const STATUS_BAR = { height: 24, words: 400 };
+/** How near to its side a window is made wider by a drag, and not moved: 40 points were, in Firefox on iPadOS 27.2. */
+const SIDE = 60;
+
+/**
+ * Where a window is held to be moved: at the middle of its top; where that lies on the status bar's words, right of
+ * them. Held on them no window moved, and its app's menu opened under the finger: the drag chose "Hide" in it once, and
+ * Firefox's settings another time (iPadOS 27.2, lab runs 53309615758 and 53313267420: 51 moves, none as asked). Nothing where
+ * a window at the screen's top has no such place.
+ */
+export function gripOf(r: Rect): Point | undefined {
+	const middle = r.x + r.width / 2;
+	const y = r.y + 4;
+	if (y > STATUS_BAR.height || middle >= STATUS_BAR.words) return { x: middle, y };
+	return r.x + r.width - SIDE >= STATUS_BAR.words ? { x: STATUS_BAR.words, y } : undefined;
+}
+
+/** Drags the browser's window by the strip above its bar, clear of the buttons in it, and gives where it is. Left where it stands if it cannot be held (`gripOf`). */
 export async function moveWindow(ui: Native, dx: number, dy: number, screen: Size): Promise<Rect> {
 	const r = await windowCard(ui, screen);
+	const from = gripOf(r);
+	if (!from) return r;
 	await turnTo(ui, 'com.apple.springboard');
 	try {
-		const from = { x: r.x + r.width / 2, y: r.y + 4 };
 		await hold(ui, from, { x: from.x + dx, y: from.y + dy }, 0.6);
 		await delay(1200);
 	} finally {

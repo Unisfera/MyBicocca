@@ -14,6 +14,7 @@
 	import IconButton from '#lib/ui/IconButton.svelte';
 	import { pageLeaver } from '#lib/ui/leavePage.ts';
 	import Menu from '#lib/ui/Menu.svelte';
+	import { stillHere } from '#lib/ui/stillHere.ts';
 	import { libraryLinks, type LibraryLink } from '../account.svelte.ts';
 	import { cancelHref, homeHref } from '../links.ts';
 
@@ -29,8 +30,9 @@
 	async function signOut() {
 		const account = session.current?.account;
 		if (!account) return;
+		const here = stillHere();
 		await libraryLinks.unlink(account);
-		if (page.url.pathname !== homeHref()) await leave(homeHref());
+		if (here() && page.url.pathname !== homeHref()) await leave(homeHref());
 	}
 </script>
 

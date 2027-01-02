@@ -10,6 +10,7 @@
 	import Banner from '#lib/ui/Banner.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
+	import { stillHere } from '#lib/ui/stillHere.ts';
 	import TextField from '#lib/ui/TextField.svelte';
 	import { toast } from '#lib/ui/toast.svelte.ts';
 	import { isEmail } from '../form.ts';
@@ -51,6 +52,7 @@
 		const scope = session.current;
 		if (!scope || codeError || emailError || busy) return;
 		busy = true;
+		const here = stillHere();
 		try {
 			const found = await recoverReservation(scope, code.trim(), email.trim(), serviceOf);
 			if (found === undefined) {
@@ -60,7 +62,7 @@
 			open = false;
 			reset();
 			toast.show({ message: m.appointments_add_done(), tone: 'success' });
-			await goto(reservationHref(found.code));
+			if (here()) await goto(reservationHref(found.code));
 		} catch (error) {
 			failure = errorMessage(toDataError(error));
 		} finally {

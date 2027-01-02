@@ -8,6 +8,7 @@
 	import Banner from '#lib/ui/Banner.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Outcome from '#lib/ui/Outcome.svelte';
+	import { stillHere } from '#lib/ui/stillHere.ts';
 	import { durationLabel, whenLong } from '../format.ts';
 	import { bookingsHref, homeHref, loginHref } from '../links.ts';
 	import { keepSentLink } from '../sentLink.ts';
@@ -40,13 +41,14 @@
 		if (!scope || sending) return;
 		sending = true;
 		failure = undefined;
+		const here = stillHere();
 		try {
 			const uuid = await requestLink(scope, email);
 			// The page of the email check looks it up by the account's address: capitals don't matter.
 			const own = scope.account.username;
 			const address = own.toLowerCase() === email.toLowerCase() ? own : email;
 			keepSentLink(scope.account.id, { uuid, email: address, sentAt: Date.now() });
-			await goto(loginHref(bookingsHref()));
+			if (here()) await goto(loginHref(bookingsHref()));
 		} catch (error) {
 			failure = linkFailure(error, email, true);
 		} finally {

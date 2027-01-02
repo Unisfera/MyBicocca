@@ -32,6 +32,21 @@ export function inNoTab(list: unknown, main: string, handles: readonly string[],
 	return handles.filter((h) => ids.has(h));
 }
 
+/**
+ * The driver's tabs where it is itself, as a session begins, on a page in no tab (`inNoTab`): that one is there by its
+ * target's id beside tabs with numbers. Empty while none is among its handles yet; undefined where the driver is on a
+ * tab, or the list does not say. A script sent to such a page got no answer, and the browser was taken for dead: so it is
+ * concluded from two starts of Chrome 159 on Android 12 and 13 (CI run 53256142926).
+ */
+export function tabsBeside(list: unknown, on: string, handles: readonly string[]): string[] | undefined {
+	const ids = pageIds(list);
+	return ids.has(on) && [...ids].some((id) => /^\d+$/.test(id)) ? handles.filter((h) => !ids.has(h)) : undefined;
+}
+
+/** What the browser's list says of its pages, and the driver's handles, for the log. */
+export const pagesSaid = (list: unknown, handles: readonly string[]) =>
+	`${Array.isArray(list) ? list.map((t) => (t ?? {}) as Record<string, unknown>).map((t) => `${String(t.type)} ${String(t.id)} ${String(t.url).slice(0, 80)}`).join(', ') || 'nothing' : 'no list'}; the driver's handles: ${handles.join(', ')}`;
+
 /** Whether a browser's list gives its tabs numbers: one of them has one, and the device's own tab is not there by its target's id. */
 export function numbersTabs(list: unknown, main: string): boolean {
 	const ids = pageIds(list);

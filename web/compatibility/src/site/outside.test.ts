@@ -44,7 +44,7 @@ describe('the policy', () => {
 		assert.deepEqual(site.errors, []);
 	});
 
-	it('takes an older Chromium asking the left page\u2019s icon from the suite\u2019s blank page for a note, and only that', async () => {
+	it('takes Chromium asking the left page\u2019s icon from the suite\u2019s blank page for a note, and only that', async () => {
 		const CHROME_91 = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.0 Safari/537.36';
 		const sayAs = (agent: string, report: object) =>
 			ask(POLICY_PATH, { method: 'POST', headers: { 'User-Agent': agent }, body: JSON.stringify({ 'csp-report': report }) });
@@ -59,14 +59,16 @@ describe('the policy', () => {
 		assert.deepEqual(site.errors, [], 'said by the page as well');
 		assert.equal(site.requests.filter((r) => r.includes('the icon of the page that left')).length, 1);
 		site.reset();
-		await sayAs(CHROME_91.replace('Chrome/91.0.4472.0', 'Chrome/119.0.0.0') + ' Edg/119.0.0.0', icon);
-		assert.deepEqual(site.errors, [], 'Edge 119');
-		// The same from an app page, another file, another host, a newer Chrome or no Chrome at all: a failure.
+		for (const version of [119, 120, 150]) {
+			site.reset();
+			await sayAs(CHROME_91.replace('Chrome/91.0.4472.0', `Chrome/${version}.0.0.0`) + ` Edg/${version}.0.0.0`, icon);
+			assert.deepEqual(site.errors, [], `Edge ${version}`);
+		}
+		// The same from an app page, another file, another host or no Chromium at all: a failure.
 		for (const [agent, report] of [
 			[CHROME_91, { ...icon, 'document-uri': site.url('demo', 'services') }],
 			[CHROME_91, { ...icon, 'blocked-uri': site.url('prod', 'favicon.svg') }],
 			[CHROME_91, { ...icon, 'blocked-uri': 'https://a.invalid/favicon-32.png' }],
-			[CHROME_91.replace('Chrome/91', 'Chrome/150'), icon],
 			['Mozilla/5.0 (X11; Linux x86_64; rv:115.0) Gecko/20100101 Firefox/115.0', icon]
 		] as const) {
 			site.reset();

@@ -64,6 +64,14 @@ class TooltipState {
 		this.release(this.current.anchor);
 		return false;
 	}
+
+	/** Its control moved, and the tooltip goes along: true, unless that took the control out of sight. */
+	moved(): boolean {
+		if (!this.current) return false;
+		if (inSight(this.current.anchor)) return true;
+		this.release(this.current.anchor);
+		return false;
+	}
 }
 
 export const tooltipState = new TooltipState();

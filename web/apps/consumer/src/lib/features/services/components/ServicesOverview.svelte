@@ -2,11 +2,13 @@
 	import IconArrowClockwise from '~icons/ph/arrow-clockwise';
 	import IconArrowRight from '~icons/ph/arrow-right';
 	import IconCalendarCheck from '~icons/ph/calendar-check-duotone';
+	import IconFunnelX from '~icons/ph/funnel-x-duotone';
 	import IconMagnifyingGlass from '~icons/ph/magnifying-glass';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { now } from '#lib/data/clock.svelte.ts';
 	import { m } from '#lib/paraglide/messages.js';
-	import { shellHref } from '#lib/shell/nav.ts';
 	import Button from '#lib/ui/Button.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import IconButton from '#lib/ui/IconButton.svelte';
@@ -17,8 +19,11 @@
 	import PullToRefresh from '#lib/ui/PullToRefresh.svelte';
 	import SectionHeader from '#lib/ui/SectionHeader.svelte';
 	import type { DeadlinesQuery } from '../deadlines.svelte.ts';
+	import { parseKinds, type DeadlineSource } from '../deadlines.ts';
+	import { deadlineFilters, kindSearch } from '../filters.ts';
 	import { staleLine } from '../labels.ts';
 	import DeadlineBoard from './DeadlineBoard.svelte';
+	import DeadlineFilters from './DeadlineFilters.svelte';
 	import DeadlinesError from './DeadlinesError.svelte';
 	import DeadlinesSkeleton from './DeadlinesSkeleton.svelte';
 	import DeadlineTimeline from './DeadlineTimeline.svelte';
@@ -38,7 +43,10 @@
 	/** Skeletons hold the final layout from the start; they fade in only after 150 ms. */
 	const loading = $derived(deadlines.status === 'pending' || gate.visible);
 	const all = $derived(deadlines.data ?? []);
-	const upcoming = $derived(all.slice(0, PREVIEW));
+	const kinds = $derived(parseKinds(page.url.searchParams.get('kind')));
+	const filters = $derived(loading ? undefined : deadlineFilters(all, kinds));
+	const shown = $derived(filters?.shown ?? []);
+	const upcoming = $derived(shown.slice(0, PREVIEW));
 	/** An empty list counts only when every source is in it. */
 	const unchecked = $derived(
 		deadlines.data === undefined || (all.length === 0 && !deadlines.complete)
@@ -50,6 +58,11 @@
 			? staleLine(deadlines.updatedAt, now.current)
 			: undefined
 	);
+
+	/** In the address, as on the deadlines' own page. */
+	function setKinds(next: ReadonlySet<DeadlineSource>) {
+		void goto(resolve(`services${kindSearch(next)}`), { replace: true, reset: false });
+	}
 </script>
 
 {#snippet refresh()}
@@ -65,8 +78,8 @@
 
 <!--
 	Beside the services column: what is coming up, with the month beside it on wide screens.
-	Nothing sits below the timeline but its own notices, so whatever replaces a skeleton moves
-	nothing.
+	Nothing sits below the timeline but its own notices, so the deadlines that replace a skeleton
+	move nothing; with none to list, the filters' row goes and the message takes its place.
 -->
 <!-- Below 1024 px a pull refreshes, in place of the button. -->
 <PullToRefresh onrefresh={() => deadlines.refresh()} refreshing={deadlines.refreshing}>
@@ -79,25 +92,38 @@
 
 		<section aria-labelledby="services-upcoming">
 			<SectionHeader id="services-upcoming" title={m.services_upcoming_title()} />
-			<DeadlineBoard deadlines={all} today={deadlines.today} {loading} {month}>
+			{#if loading || filters}
+				<DeadlineFilters {filters} onselect={setKinds} />
+			{/if}
+			<DeadlineBoard deadlines={shown} today={deadlines.today} {loading} {month}>
 				{#if loading}
 					<DeadlinesSkeleton rows={PREVIEW} dense />
 				{:else if unchecked}
 					<div class="card"><DeadlinesError {deadlines} /></div>
 				{:else}
+					{#if filters}<PartialNotice {deadlines} />{/if}
 					{#if upcoming.length > 0}
-						<PartialNotice {deadlines} />
 						<DeadlineTimeline deadlines={upcoming} today={deadlines.today} dense anchors />
-						<!-- The way to all of them, at the end of the list it goes on from. -->
+						<!-- The way to all of them, at the end of the list it goes on from: with the same filters on, or those past the preview would be out of reach. -->
 						<div class="all">
 							<Button
 								variant="ghost"
 								size="sm"
 								trailingIcon={IconArrowRight}
-								href={shellHref('services/deadlines')}
+								href={resolve(`services/deadlines${kindSearch(kinds)}`)}
 							>
 								{m.services_upcoming_all()}
 							</Button>
+						</div>
+					{:else if filters}
+						<div class="card">
+							<EmptyState icon={IconFunnelX} title={m.services_deadlines_filtered_none()}>
+								{#snippet action()}
+									<Button variant="tonal" onclick={() => setKinds(new Set())}>
+										{m.services_deadlines_show_all()}
+									</Button>
+								{/snippet}
+							</EmptyState>
 						</div>
 					{:else}
 						<div class="card">

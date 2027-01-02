@@ -28,11 +28,12 @@ import { focusState, focusTooltip, keysSeen, markOpener, markTrigger, openerPres
 import { placeMarks, textBoxes } from './drawn.ts';
 import { hoverOnly } from './hover.ts';
 import { inspect } from './inspect.ts';
-import { fieldKept, pressMeets, scrollPlace, turnMessage } from './turnMessage.ts';
+import { fieldKept, pressMeets, scrollPlace, scrollTold, turnMessage } from './turnMessage.ts';
 import { focusObscured, focusPlace } from './obscured.ts';
 import { aimed, erase, paint, repaintOver, target } from './marks.ts';
 import { fillWindow, inReach, liftFromBottom, panFrom, seek, unseen } from './seek.ts';
 import { holdToast, keepToast, letToastGo, toastOver } from './toasts.ts';
+import { endAsLeft } from './ending.ts';
 import { onePlace, onePlaceStill } from './firefoxPlace.ts';
 import { historyMoves } from './history.ts';
 import { pressArm, pressSeen, sinceScroll } from './press.ts';
@@ -62,6 +63,7 @@ export const api = {
 	liftFromBottom,
 	onePlace,
 	onePlaceStill,
+	endAsLeft,
 	inReach,
 	panFrom,
 	url,
@@ -89,6 +91,7 @@ export const api = {
 	pressMeets,
 	fieldKept,
 	scrollPlace,
+	scrollTold,
 	pageGrip,
 	pending,
 	exists,

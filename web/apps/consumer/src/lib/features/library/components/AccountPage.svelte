@@ -11,6 +11,7 @@
 	import { pageLeaver } from '#lib/ui/leavePage.ts';
 	import Page from '#lib/ui/Page.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
+	import { stillHere } from '#lib/ui/stillHere.ts';
 	import { libraryLinks } from '../account.svelte.ts';
 	import { accountHref, homeHref, loginHref } from '../links.ts';
 	import LinkUnanswered from './LinkUnanswered.svelte';
@@ -25,8 +26,9 @@
 	async function signOut() {
 		const account = session.current?.account;
 		if (!account) return;
+		const here = stillHere();
 		await libraryLinks.unlink(account);
-		await leave(homeHref());
+		if (here()) await leave(homeHref());
 	}
 </script>
 

@@ -42,7 +42,7 @@ const ANOTHER_SECTION =
 	'main button.toggle[aria-expanded=false], main nav a[data-section]:not([aria-current])';
 /** An event's details as a popover beside its card (wide layouts; a phone opens a sheet instead). */
 const EVENT_BESIDE = { panel: '[data-event-details]', anchor: 'button.card.selected[data-event]' };
-const startQuiz = [
+export const startQuiz = [
 	press('main button', 'Inizia il tentativo'),
 	confirm,
 	see('main input[type=radio]')
@@ -1177,6 +1177,9 @@ export const flows: readonly Flow[] = listOf(Flow, 'Flows').parse([
 			press('main a[href$="/library/account"], main button[aria-haspopup=menu]'),
 			press('main button, [role=menuitem]', 'Esci'),
 			press(`${DIALOG} button`, 'Esci'),
+			// Signed out once its question closes. In a wider window the address is the home's all along: Back pressed
+			// 30 ms after the button was undone by the app's own way home (Edge, CI run 53256142926).
+			gone(DIALOG),
 			at('^/services/library$'),
 			// Back to the home the account was opened from: the home stands in the history once.
 			{ do: 'back' },

@@ -34,6 +34,7 @@
 	import ThreadSkeleton from './ThreadSkeleton.svelte';
 	import { pageLeaver } from '#lib/ui/leavePage.ts';
 	import { reducedMotion } from '#lib/ui/media.ts';
+	import { stillHere } from '#lib/ui/stillHere.ts';
 	import PullToRefresh from '#lib/ui/PullToRefresh.svelte';
 
 	interface Props {
@@ -260,6 +261,7 @@
 		const target = deleting;
 		if (scope === undefined || target === undefined) return;
 		const whole = target.id === opening?.id;
+		const here = stillHere();
 		await mutate(() => deletePost(scope, target.id), {
 			invalidate: [
 				discussionsKey(scope, forum.id),
@@ -270,6 +272,7 @@
 		if (whole) {
 			forum.forget(discussionId);
 			toast.show({ message: m.forum_discussion_deleted(), tone: 'success' });
+			if (!here()) return;
 			// The dialog's opener went with the thread: the list's count, one lower, takes the focus.
 			await leave(forumHref, { reset: false });
 			document.getElementById(`forum-${forum.id}-count`)?.focus();

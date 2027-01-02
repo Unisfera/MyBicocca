@@ -39,6 +39,8 @@
 	"map_no_results_body": "Try a building’s name (U6, Agorà) or a room code (U6-06).",
 	"map_rooms_searching": "Rooms are still loading: only buildings are searched for now.",
 	"map_back_to_buildings": "Buildings",
+	"map_back_to_buildings_hint": "Back to the buildings",
+	"map_back_to_building": "Back to {building}",
 	"map_keys_up": "Back up a level",
 	"map_directions": "Directions",
 	"map_directions_hint": "Directions to {building} in Google Maps",

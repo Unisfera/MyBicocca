@@ -364,6 +364,48 @@ test("a control with no mark on the screen gets a finger's scroll where Firefox 
 	}
 });
 
+test("a control the driver has outside the page's view is placed by the page view where the page has it in sight, and fails where not", async () => {
+	for (const inSight of [true, false]) {
+		const { page } = phone('com.android.chrome', '159.0.8154.112');
+		const device = await start(CHROME);
+		const target = page.target as () => { rect: object };
+		if (!inSight) page.target = () => ({ ...target(), rect: { ...target().rect, y: 2000 } });
+		appium.failing.push(/viewportElementRect/);
+		try {
+			if (inSight) await device.press(BUTTON);
+			else await assert.rejects(device.press(BUTTON), /the control is outside the page's view/);
+		} finally {
+			appium.failing.pop();
+		}
+		assert.equal(device.actionNotes!().filter((note) => note.includes('placed by the page view')).length, inSight ? 1 : 0);
+		await device.close();
+	}
+});
+
+test('a control no mark of which is seen is sought once more, and looked for again only where that moves it', async () => {
+	// [how often it is scrolled away after it was found, whether it is pressed in the end]
+	for (const [times, pressed] of [[0, false], [1, true], [9, false]] as const) {
+		const { device, state, page } = await firefox('162.0.1');
+		const target = page.target as () => { rect: object };
+		let [away, left, seeks] = [false, times, 0];
+		page.seek = () => ((away = false), seeks++, 'found');
+		// Scrolled on between the seek and the marks: the page tells of the new place alone.
+		page.target = () => {
+			const at = target();
+			return away ? { ...at, rect: { ...at.rect, y: 20 } } : at;
+		};
+		page.onePlaceStill = () => (left-- > 0 && (away = true), null);
+		android.picture = () => picture(state.painted && !away && times > 0, false);
+		const press = device.press(BUTTON);
+		if (pressed) await press;
+		else await assert.rejects(press, /no marker on the 400×800 screen/);
+		const notes = device.actionNotes!().filter((note) => note.includes('scrolled away before its marks'));
+		assert.equal(notes.length, times ? 1 : 0, `${times}: ${notes.join(' | ')}`);
+		assert.equal(seeks, times ? 3 : 2);
+		await device.close();
+	}
+});
+
 test("a new tab is told from a page of the browser's own by the socket the browser was found on", async () => {
 	const { state } = phone('com.opera.browser', '105.1.5290.92006');
 	appium.contexts = ['NATIVE_APP', 'WEBVIEW_com.opera.browser'];
@@ -377,6 +419,22 @@ test("a new tab is told from a page of the browser's own by the socket the brows
 	assert.deepEqual(asks(/\/window /), [], 'the driver is on the new tab');
 	assert.equal(asked.findLast((said) => said.includes('POST /window ')), 'session  POST /window {"handle":"tab-2"}');
 	await device.close();
+});
+
+test('a start that finds the driver on a page in no tab goes on in the tab', async () => {
+	const { state } = phone('com.opera.browser', '105.1.5290.92006');
+	appium.contexts = ['NATIVE_APP', 'WEBVIEW_com.opera.browser'];
+	android.devtools = () => [{ type: 'page', id: '7' }, { type: 'page', id: 'tab-1' }];
+	// The tab is among the driver's handles only when they are asked for again.
+	let asks = 0;
+	Object.defineProperty(state, 'handles', { configurable: true, get: () => (++asks > 1 ? ['tab-1', 'tab-2'] : ['tab-1']) });
+	const device = await start(target({ browser: 'opera' }));
+	assert.equal(asked.findLast((said) => said.includes('POST /window ')), 'session  POST /window {"handle":"tab-2"}');
+	assert.ok(device.startNotes!().some((note) => note.includes('keeps in no tab: it went to the tab')));
+	await device.close();
+	// None at all: a browser that cannot be driven, said in those words.
+	Object.defineProperty(state, 'handles', { configurable: true, get: () => ['tab-1'] });
+	await assert.rejects(start(target({ browser: 'opera' })), /keeps in no tab, and no tab is among its handles/);
 });
 
 test('a tab the page opens by its own click is looked for from that click on', async () => {

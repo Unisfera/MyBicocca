@@ -2,7 +2,6 @@
 	import IconCheck from '~icons/ph/check';
 	import IconDoor from '~icons/ph/door';
 	import IconLockSimple from '~icons/ph/lock-simple';
-	import IconMapPin from '~icons/ph/map-pin';
 	import IconSealCheck from '~icons/ph/seal-check';
 	import IconStack from '~icons/ph/stack';
 	import IconUsers from '~icons/ph/users-three';
@@ -18,16 +17,18 @@
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import ErrorState from '#lib/ui/ErrorState.svelte';
 	import { LoadingGate } from '#lib/ui/loadingGate.svelte.ts';
+	import { compact } from '#lib/ui/media.ts';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import type { BuildingData } from '../buildingData.svelte.ts';
 	import type { Building } from '../catalog.ts';
 	import { equipmentLabel, floorLabel, kindLabel } from '../labels.ts';
-	import { buildingHref, directionsHref } from '../links.ts';
+	import { buildingHref } from '../links.ts';
 	import { buildingTitle } from '../names.ts';
 	import type { RoomsCatalog } from '../rooms.ts';
 	import { plainText, roomType } from '../text.ts';
 	import { getMapView } from '../view.svelte.ts';
 	import DayStrip from './DayStrip.svelte';
+	import Directions from './Directions.svelte';
 	import Level from './Level.svelte';
 	import LevelHeader from './LevelHeader.svelte';
 	import StatusLine from './StatusLine.svelte';
@@ -103,25 +104,23 @@
 	<title>{heading} · {title} · {m.app_name()}</title>
 </svelte:head>
 
-{#snippet directions()}
-	<Button
-		variant="tonal"
-		size="sm"
-		icon={IconMapPin}
-		href={directionsHref(building)}
-		label={m.map_directions_hint({ building: title })}
-	>
-		{m.map_directions()}
-	</Button>
-{/snippet}
+{#snippet directions()}<Directions {building} />{/snippet}
 
 <Level key={`room:${building.code}/${code}`} {first}>
 	{#snippet head()}
 		<LevelHeader
 			title={heading}
 			actions={first ? directions : undefined}
-			subtitle={first ? `${building.address}, ${building.city}` : undefined}
-			back={{ href: buildingHref(building.code, view.filter), label: title }}
+			subtitle={compact.current
+				? title
+				: first
+					? `${building.address}, ${building.city}`
+					: undefined}
+			back={{
+				href: buildingHref(building.code, view.filter),
+				label: title,
+				hint: m.map_back_to_building({ building: title })
+			}}
 		/>
 	{/snippet}
 

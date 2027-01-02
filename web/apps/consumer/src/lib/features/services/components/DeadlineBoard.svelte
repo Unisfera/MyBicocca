@@ -6,7 +6,7 @@
 	import DeadlineCalendar from './DeadlineCalendar.svelte';
 
 	interface Props {
-		/** Every deadline, whatever the list beside shows of them. */
+		/** The deadlines the filters leave: the month marks what the list beside is of, a preview or all. */
 		deadlines: readonly Deadline[];
 		today: Date;
 		loading: boolean;

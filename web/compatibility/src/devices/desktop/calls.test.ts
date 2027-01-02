@@ -175,6 +175,48 @@ it('a page call is given 30 s, or the time asked for, and a page that does not k
 	}
 });
 
+describe('a call Firefox did not send, another window going as it looked for the page', () => {
+	const stumbled = () => Error('WebDriver Bidi command "script.callFunction" failed with error: unknown error - TypeError: realm is null');
+	const session = (ends: () => unknown) => {
+		let asked = 0;
+		return {
+			isBidi: true,
+			asked: () => asked,
+			scriptGetRealms: async () => ({ realms: [{ realm: 'realm-1', type: 'window' }] }),
+			scriptCallFunction: async () => {
+				asked++;
+				return ends();
+			}
+		};
+	};
+	const answer = { type: 'success', result: { type: 'string', value: JSON.stringify({ value: '/login' }) } };
+
+	it('is made again, a call that may run once too, and in the same document', async () => {
+		let left = 2;
+		const s = session(() => {
+			if (left-- > 0) throw stumbled();
+			return answer;
+		});
+		const began = Date.now();
+		assert.equal(await new PageCalls().call(page('firefox', s), 'url', [], {}), '/login');
+		assert.equal(s.asked(), 3);
+		assert.ok(Date.now() - began < 1000);
+	});
+
+	it('says what Firefox said where it never goes through', async () => {
+		const s = session(() => {
+			throw stumbled();
+		});
+		await assert.rejects(new PageCalls().call(page('firefox', s), 'url', [], { timeout: 2000 }), (error: Error) => /url did not answer in 2000 ms/.test(error.message) && /realm is null/.test(String(error.cause)));
+	});
+
+	it('is no other error that names a realm: the page’s own stays, at once', async () => {
+		const s = session(() => ({ type: 'exception', exceptionDetails: { exception: { value: 'TypeError: realm is null' }, text: '' } }));
+		await assert.rejects(new PageCalls().call(page('firefox', s), 'url', [], {}), /javascript error: TypeError: realm is null/);
+		assert.equal(s.asked(), 1);
+	});
+});
+
 it('a page call of a scenario given up ends as given up, not as a page that gave no answer', async () => {
 	const calls = new PageCalls();
 	let asked!: () => void;

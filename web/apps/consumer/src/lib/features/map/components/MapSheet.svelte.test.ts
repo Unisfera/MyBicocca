@@ -7,11 +7,13 @@ const heights = { peek: 200, half: 400, full: 700 };
 let page: ReturnType<typeof stubPage>;
 let shown: object;
 let asked: Detent[];
+let drawnTo: (number | undefined)[];
 let detent = $state<Detent>('peek');
 
 beforeEach(async () => {
 	page = stubPage();
 	asked = [];
+	drawnTo = [];
 	detent = 'peek';
 	const { default: MapSheet } = await import('./MapSheet.svelte');
 	shown = mount(MapSheet, {
@@ -24,12 +26,12 @@ beforeEach(async () => {
 			whole: false,
 			heights,
 			visible: heights.peek,
-			ondrag: () => {},
+			ondrag: (height: number | undefined) => void drawnTo.push(height),
 			ondetent: (next: Detent) => void asked.push((detent = next)),
 			onhead: () => {},
 			children: createRawSnippet(() => ({
 				render: () =>
-					'<div><div data-level-head><button class="chip">Didattica</button></div><a class="row">Atlas</a></div>'
+					'<div><div data-level-head><div data-no-drag><a class="back">Torna agli edifici</a></div><button class="chip">Didattica</button></div><a class="row">Atlas</a></div>'
 			}))
 		}
 	});
@@ -54,11 +56,12 @@ function happens(on: EventTarget, type: string, at: number, more: object = {}) {
 }
 const finger = (y: number) => ({ pointerId: 1, button: 0, clientY: y });
 const chip = () => document.querySelector('.chip')!;
+const back = () => document.querySelector('.back')!;
 const handle = () => document.querySelector('.handle')!;
 
-/** A finger drawn up from a chip until it ends as it does. */
-function drawn(end: 'pointerup' | 'pointercancel', to: number) {
-	happens(chip(), 'pointerdown', 1000, finger(500));
+/** A finger drawn up, from a chip or what else is at the head, until it ends as it does. */
+function drawn(end: 'pointerup' | 'pointercancel', to: number, from = chip()) {
+	happens(from, 'pointerdown', 1000, finger(500));
 	happens(window, 'pointermove', 1100, finger((500 + to) / 2));
 	happens(window, 'pointermove', 1300, finger(to));
 	happens(window, end, 1400, finger(to));
@@ -95,4 +98,16 @@ it('a tap on a row right after the sheet was drawn up goes to the row', () => {
 	const row = document.querySelector('.row')!;
 	happens(row, 'pointerdown', 1500, finger(400));
 	expect(happens(row, 'click', 1560)).toBe(true);
+});
+
+it('a finger that slips on Back draws no sheet, at any height, and its press goes back', () => {
+	for (const at of ['peek', 'half', 'full'] as const) {
+		detent = at;
+		flushSync();
+		drawn('pointerup', 300, back());
+		expect(happens(back(), 'click', 1428)).toBe(true);
+	}
+	expect([asked, drawnTo]).toEqual([[], []]);
+	drawn('pointerup', 800);
+	expect(asked).not.toEqual([]);
 });

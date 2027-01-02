@@ -68,6 +68,7 @@
 	"services_kind_fee": "Tasse",
 	"services_kind_exam": "Esame",
 	"services_kind_booking": "Appello",
+	"services_filter_all": "Tutte",
 	"services_filter_result": "Esiti",
 	"services_filter_fee": "Tasse",
 	"services_filter_exam": "Esami",

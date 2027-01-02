@@ -5,7 +5,7 @@ import '../../jumpingClock.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { IDLE_WAIT } from './capabilities.ts';
-import { appWindow, atDots, dotsDrawn, closePageMenu, displayed, gone, leaveVideo, moveWindow, resizeWindow, settings, ZOOM_LARGER, type Native } from './ui.ts';
+import { appWindow, atDots, dotsDrawn, closePageMenu, displayed, gone, gripOf, leaveVideo, moveWindow, resizeWindow, settings, ZOOM_LARGER, type Native } from './ui.ts';
 
 function session(displayedOf: (id: string) => Promise<boolean>): Native {
 	const browser = {
@@ -265,6 +265,20 @@ test("on an iPad on its side, SpringBoard's corner and window are turned to wher
 		(sb.drags as Record<string, number>[]).map(({ fromX, fromY, toX, toY }) => ({ fromX, fromY, toX, toY })),
 		[{ fromX: 1132, fromY: 886, toX: 1032, toY: 686 }, { fromX: 688, fromY: 36, toX: 718, toY: 116 }]
 	);
+});
+
+test("a window at the screen's top is held right of the status bar's words, and not at all where it has no such place", { timeout: 30_000 }, async () => {
+	// Lower down, and wide enough, at its middle.
+	assert.deepEqual(gripOf({ x: 0, y: 32, width: 390, height: 600 }), { x: 195, y: 36 });
+	assert.deepEqual(gripOf({ x: 0, y: 0, width: 1024, height: 600 }), { x: 512, y: 4 });
+	assert.deepEqual(gripOf({ x: 250, y: 0, width: 640, height: 600 }), { x: 570, y: 4 });
+	// Its middle on the words: past them, and never at its side, which would make it wider.
+	assert.deepEqual(gripOf({ x: 0, y: 0, width: 640, height: 600 }), { x: 400, y: 4 });
+	assert.deepEqual(gripOf({ x: 0, y: 0, width: 460, height: 600 }), { x: 400, y: 4 });
+	assert.equal(gripOf({ x: 0, y: 0, width: 459, height: 600 }), undefined);
+	const narrow = springboard(1, () => false, { grabber: { x: 370, y: 580, width: 40, height: 40 }, card: { x: 0, y: 0, width: 390, height: 600 } });
+	assert.deepEqual(await moveWindow(narrow.ui, 0, 100, UPRIGHT), { x: 0, y: 0, width: 390, height: 600 });
+	assert.deepEqual(narrow.drags, [], 'no finger on the words');
 });
 
 test('a drag that makes another window of the browser fails loudly', { timeout: 30_000 }, async () => {

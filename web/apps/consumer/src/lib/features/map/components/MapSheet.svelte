@@ -60,7 +60,7 @@
 	/** Where a drag may start: anywhere while lowered, only the grip and header when raised. */
 	function grabs(event: PointerEvent): boolean {
 		if (event.button !== 0 || !(event.target instanceof Element)) return false;
-		if (event.target.closest('input, textarea, select')) return false;
+		if (event.target.closest('input, textarea, select, [data-no-drag]')) return false;
 		if (still) return false;
 		const from = whole ? '[data-grip]' : '[data-grip], [data-level-head]';
 		return detent !== 'full' || !!event.target.closest(from);

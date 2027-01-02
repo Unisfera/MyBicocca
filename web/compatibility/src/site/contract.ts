@@ -93,6 +93,11 @@ export interface Site {
 	 * whose script threw. Each with when it was thrown, by the real clock (`Device.ownErrors`).
 	 */
 	readonly sourceless: readonly SourcelessError[];
+	/**
+	 * Errors Firefox brought about itself as it left a page (page/errorLog.ts): none of `errors`, each noted. One of
+	 * the scenario before can be among them, by its own `#`.
+	 */
+	readonly left: string[];
 	/** Every request served, in order. */
 	readonly requests: string[];
 	/** How many university API answers were served. */

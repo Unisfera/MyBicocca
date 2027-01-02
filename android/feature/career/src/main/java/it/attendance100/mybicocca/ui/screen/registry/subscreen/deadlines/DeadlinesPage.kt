@@ -12,20 +12,27 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.FilterAltOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,20 +41,30 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import it.attendance100.mybicocca.ui.component.modal.sheetBodyWeight
 import it.attendance100.mybicocca.ui.component.modal.fillSheetState
@@ -65,10 +82,12 @@ import it.attendance100.mybicocca.ui.component.modal.SheetHeaderSpec
 import it.attendance100.mybicocca.ui.component.modal.SheetLoadingIndicator
 import it.attendance100.mybicocca.ui.component.modal.SheetMessage
 import it.attendance100.mybicocca.ui.screen.registry.state.DeadlineDetail
+import it.attendance100.mybicocca.ui.screen.registry.state.DeadlineFilters
 import it.attendance100.mybicocca.ui.screen.registry.state.DeadlineKind
 import it.attendance100.mybicocca.ui.screen.registry.state.DeadlineSectionId
 import it.attendance100.mybicocca.ui.screen.registry.state.DeadlineUrgency
 import it.attendance100.mybicocca.ui.screen.registry.state.RegistryDeadline
+import it.attendance100.mybicocca.ui.screen.registry.state.deadlineFilters
 import it.attendance100.mybicocca.ui.screen.registry.state.groupDeadlineSections
 import it.attendance100.mybicocca.ui.theme.accentText
 import java.time.LocalDate
@@ -106,14 +125,15 @@ fun deadlinesHeader(deadlines: List<RegistryDeadline>, loading: Boolean): SheetH
                 append(stringResource(R.string.deadlines_next_30_suffix))
             }
         },
+        subtitleWraps = true,
     )
 }
 
 /**
  * Scadenzario: the registry deadline spine rendered as a vertical timeline on a sheet page,
- * opened from the Scadenze banner. When more than one kind of deadline is present, a compact
- * multi-select Material 3 [FilterChip] bar sits directly under the sheet header. Entries are
- * grouped into Monday–Sunday time-window sections (`Overdue`, `This week`, `Next week`,
+ * opened from the Scadenze banner. Whenever there is a deadline, a row of Material 3
+ * [FilterChip]s sits directly under the sheet header ([DeadlineFilters]); the kinds that are on
+ * stay on while the sheet is open, also across a rotation. Entries are grouped into Monday–Sunday time-window sections (`Overdue`, `This week`, `Next week`,
  * `Later`), collapsing the date column and switching to a compact continuation dot for
  * subsequent entries on the same day. Tapping an entry dismisses the sheet and routes to the
  * owning sub-screen so its sheet replaces this one cleanly.
@@ -139,22 +159,10 @@ fun DeadlinesPage(
     val showLoading = rememberMinDurationLoading(loading = loading)
     val settled = !loading && !showLoading
 
-    var selectedKinds by remember { mutableStateOf(emptySet<DeadlineKind>()) }
-    val countsByKind = remember(deadlines) {
-        DeadlineKind.entries.mapNotNull { kind ->
-            val count = deadlines.count { it.kind == kind }
-            if (count > 0) kind to count else null
-        }
-    }
-    val activeFilters = remember(selectedKinds, countsByKind) {
-        val available = countsByKind.mapTo(HashSet()) { it.first }
-        selectedKinds.intersect(available)
-    }
-    val visibleDeadlines = remember(deadlines, activeFilters) {
-        if (activeFilters.isEmpty()) deadlines else deadlines.filter { it.kind in activeFilters }
-    }
-    val sections = remember(visibleDeadlines, today) {
-        groupDeadlineSections(visibleDeadlines, today)
+    var selectedKinds by rememberSaveable(stateSaver = KindsSaver) { mutableStateOf(emptySet()) }
+    val filters = remember(deadlines, selectedKinds) { deadlineFilters(deadlines, selectedKinds) }
+    val sections = remember(filters, today) {
+        groupDeadlineSections(filters?.shown.orEmpty(), today)
     }
 
     Column(
@@ -172,7 +180,7 @@ fun DeadlinesPage(
                 modifier = Modifier.fillSheetState(),
             )
 
-            deadlines.isEmpty() -> Box(
+            filters == null -> Box(
                 modifier = Modifier
                     .fillSheetState()
                     .padding(bottom = 24.dp),
@@ -186,21 +194,13 @@ fun DeadlinesPage(
             }
 
             else -> {
-                if (countsByKind.size > 1) {
-                    DeadlineFilterBar(
-                        countsByKind = countsByKind,
-                        selectedKinds = activeFilters,
-                        onToggleKind = { kind ->
-                            selectedKinds = if (kind in activeFilters) {
-                                activeFilters - kind
-                            } else {
-                                activeFilters + kind
-                            }
-                        },
-                    )
-                }
+                val dateWidth = dateColumnWidth(deadlines)
+                DeadlineFilterBar(filters = filters, onSelect = { selectedKinds = it })
 
-                Column(
+                if (sections.isEmpty()) NoneOfTheseKinds(
+                    onShowAll = { selectedKinds = emptySet() },
+                    modifier = Modifier.fillSheetState(),
+                ) else Column(
                     modifier = Modifier
                         .sheetBodyWeight(this)
                         .fillMaxWidth()
@@ -235,6 +235,7 @@ fun DeadlinesPage(
                                 isFirst = itemIndex == 0,
                                 isLast = itemIndex == section.items.lastIndex,
                                 sameDayAsPrevious = sameDayAsPrevious,
+                                dateWidth = dateWidth,
                                 onClick = {
                                     dismissControl?.dismiss()
                                     deadline.onClick()
@@ -248,13 +249,18 @@ fun DeadlinesPage(
     }
 }
 
+/** The kinds that are on, by name. */
+private val KindsSaver = listSaver<Set<DeadlineKind>, String>(
+    save = { kinds -> kinds.map { it.name } },
+    restore = { names -> names.mapTo(mutableSetOf()) { DeadlineKind.valueOf(it) } },
+)
+
+/** One line of chips from edge to edge, scrolling sideways. */
 @Composable
 private fun DeadlineFilterBar(
-    countsByKind: List<Pair<DeadlineKind, Int>>,
-    selectedKinds: Set<DeadlineKind>,
-    onToggleKind: (DeadlineKind) -> Unit,
+    filters: DeadlineFilters,
+    onSelect: (Set<DeadlineKind>) -> Unit,
 ) {
-    val haptic = rememberHapticManager()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -262,35 +268,81 @@ private fun DeadlineFilterBar(
             .padding(start = 20.dp, top = 2.dp, end = 20.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        countsByKind.forEach { (kind, count) ->
-            val selected = kind in selectedKinds
-            FilterChip(
-                selected = selected,
-                onClick = {
-                    haptic.tap()
-                    onToggleKind(kind)
-                },
-                label = {
-                    Text(
-                        text = "${stringResource(kind.filterLabelRes())} $count",
-                        maxLines = 1,
-                    )
-                },
-                leadingIcon = if (selected) {
-                    {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(FilterChipDefaults.IconSize),
-                        )
-                    }
-                } else {
-                    null
-                },
-                shape = RoundedCornerShape(12.dp),
+        val selected = filters.selected
+        DeadlineFilterChip(
+            label = stringResource(R.string.deadlines_filter_all),
+            count = filters.total,
+            selected = selected.isEmpty(),
+            onClick = { onSelect(emptySet()) },
+        )
+        filters.kinds.forEach { (kind, count) ->
+            DeadlineFilterChip(
+                label = stringResource(kind.filterLabelRes()),
+                count = count,
+                selected = kind in selected,
+                onClick = { onSelect(if (kind in selected) selected - kind else selected + kind) },
             )
         }
     }
+}
+
+@Composable
+private fun DeadlineFilterChip(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val haptic = rememberHapticManager()
+    val spoken = "$label, ${pluralStringResource(R.plurals.deadlines_count, count, count)}"
+    FilterChip(
+        selected = selected,
+        onClick = {
+            haptic.tap()
+            onClick()
+        },
+        label = {
+            Text(
+                text = "$label $count",
+                maxLines = 1,
+                modifier = Modifier.semantics { contentDescription = spoken },
+            )
+        },
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                )
+            }
+        } else {
+            null
+        },
+    )
+}
+
+/** The last deadline of the kinds that are on has gone. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NoneOfTheseKinds(onShowAll: () -> Unit, modifier: Modifier = Modifier) {
+    val haptic = rememberHapticManager()
+    SheetMessage(
+        icon = Icons.Outlined.FilterAltOff,
+        title = stringResource(R.string.deadlines_filtered_none),
+        modifier = modifier,
+        action = {
+            FilledTonalButton(
+                onClick = {
+                    haptic.tap()
+                    onShowAll()
+                },
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text(stringResource(R.string.deadlines_show_all))
+            }
+        },
+    )
 }
 
 @Composable
@@ -308,6 +360,69 @@ private fun SheetError(
     )
 }
 
+/** Lines that wrap stand close together, and a single one keeps the height the page's text has. */
+@Composable
+private fun Modifier.oneLineAtLeast(): Modifier {
+    val line = LocalTextStyle.current.lineHeight
+    return if (line.isSp) {
+        heightIn(min = with(LocalDensity.current) { line.toDp() }).wrapContentHeight()
+    } else {
+        this
+    }
+}
+
+/** In large text a long word ("Programmazione") can be wider than its card: it is divided by syllables, in Italian as the names are. */
+@Composable
+@ReadOnlyComposable
+private fun titleStyle(): TextStyle = if (LocalDensity.current.fontScale > 1.3f) {
+    LocalTextStyle.current.copy(
+        hyphens = Hyphens.Auto,
+        lineBreak = LineBreak.Paragraph,
+        localeList = LocaleList("it"),
+    )
+} else {
+    LocalTextStyle.current
+}
+
+@Composable
+@ReadOnlyComposable
+private fun dayStyle(): TextStyle = LocalTextStyle.current.merge(
+    fontSize = 29.sp,
+    fontWeight = FontWeight.Bold,
+    letterSpacing = (-1).sp,
+)
+
+@Composable
+@ReadOnlyComposable
+private fun monthStyle(): TextStyle = LocalTextStyle.current.merge(
+    fontSize = 11.sp,
+    fontWeight = FontWeight.Bold,
+    letterSpacing = 0.8.sp,
+)
+
+/**
+ * The width every entry's date column has: 46.dp, or what the widest day or month of [deadlines]
+ * needs in large text, so that none breaks and the rail stays one straight line.
+ */
+@Composable
+private fun dateColumnWidth(deadlines: List<RegistryDeadline>): Dp {
+    val measurer = rememberTextMeasurer()
+    val locale = currentLocale()
+    val monthFormat = MonthFormat
+    val dayStyle = dayStyle()
+    val monthStyle = monthStyle()
+    val density = LocalDensity.current
+    return remember(deadlines, measurer, locale, dayStyle, monthStyle, density) {
+        val widest = deadlines.maxOfOrNull { deadline ->
+            maxOf(
+                measurer.measure("%02d".format(deadline.date.dayOfMonth), dayStyle, softWrap = false).size.width,
+                measurer.measure(deadline.date.format(monthFormat).uppercase(), monthStyle, softWrap = false).size.width,
+            )
+        } ?: 0
+        max(46.dp, with(density) { widest.toDp() })
+    }
+}
+
 /**
  * One timeline entry: the date column (omitted for subsequent entries on the same date),
  * the node rail — full ringed node on the first entry of a date, compact 10.dp solid
@@ -323,6 +438,7 @@ private fun TimelineEvent(
     isFirst: Boolean,
     isLast: Boolean,
     sameDayAsPrevious: Boolean,
+    dateWidth: Dp,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -339,27 +455,25 @@ private fun TimelineEvent(
             .height(IntrinsicSize.Min),
     ) {
         if (sameDayAsPrevious) {
-            Spacer(modifier = Modifier.width(46.dp))
+            Spacer(modifier = Modifier.width(dateWidth))
         } else {
             Column(
                 modifier = Modifier
-                    .width(46.dp)
+                    .width(dateWidth)
                     .padding(top = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
                     text = "%02d".format(deadline.date.dayOfMonth),
-                    fontSize = 29.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-1).sp,
+                    style = dayStyle(),
                     color = scheme.onSurface,
+                    softWrap = false,
                 )
                 Text(
                     text = deadline.date.format(MonthFormat).uppercase(),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
+                    style = monthStyle(),
                     color = scheme.onSurfaceVariant,
+                    softWrap = false,
                 )
             }
         }
@@ -454,9 +568,9 @@ private fun TimelineEvent(
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.8.sp,
+                        lineHeight = 15.sp,
                         color = accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.oneLineAtLeast(),
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -465,8 +579,7 @@ private fun TimelineEvent(
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.3).sp,
                         color = scheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        style = titleStyle(),
                     )
                     detailText?.let {
                         Text(
@@ -474,9 +587,10 @@ private fun TimelineEvent(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 17.sp,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .oneLineAtLeast(),
                         )
                     }
                 }

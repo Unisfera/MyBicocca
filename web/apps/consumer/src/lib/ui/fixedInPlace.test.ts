@@ -71,6 +71,38 @@ it('scrolls there and back where a page shown in part fits again', () => {
 	expect(asked).toHaveLength(2);
 });
 
+it('does so at the new end of a page that became shorter and can still be scrolled', () => {
+	page.content = TALL + 98;
+	goes(98);
+	page.content = TALL + 19;
+	goes(19);
+	expect(page.scrolled).toBe(21);
+	drawn(2);
+	expect(page.scrolled).toBe(19);
+	drawn(1);
+	expect(dom.documentElement.style.minBlockSize).toBeFalsy();
+	expect(asked).toEqual([21, 19]);
+	// A finger drawn down from there, and up to the end again.
+	goes(5);
+	goes(19);
+	expect(asked).toHaveLength(2);
+});
+
+it('does so once more where the page became shorter again meanwhile', () => {
+	page.content = TALL + 303;
+	goes(303);
+	page.content = TALL + 98;
+	goes(98);
+	page.content = TALL + 19;
+	drawn(3);
+	// No longer held at its full height, it is taken back to the end it has now.
+	goes(19);
+	drawn(3);
+	expect(asked).toEqual([100, 98, 21, 19]);
+	expect(page.scrolled).toBe(19);
+	expect(dom.documentElement.style.minBlockSize).toBeFalsy();
+});
+
 it('leaves a page alone that shows its whole width', () => {
 	page.visible = WIDE;
 	goes(40);

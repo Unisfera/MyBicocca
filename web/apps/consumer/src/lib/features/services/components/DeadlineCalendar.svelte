@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { formatDate } from '#lib/format/dates.ts';
 	import { cached, intlLocale } from '#lib/format/locale.ts';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { DueTone } from '#lib/format/due.ts';
 	import { calendarWeeks, dayAnchor, DAY_TONES } from '../calendar.ts';
-	import { LOOK_AHEAD_DAYS, LOOK_BACK_DAYS, type Deadline } from '../deadlines.ts';
+	import { LOOK_AHEAD_DAYS, LOOK_BACK_DAYS, parseKinds, type Deadline } from '../deadlines.ts';
+	import { kindSearch } from '../filters.ts';
 	import { reducedMotion } from '#lib/ui/media.ts';
 
 	interface Props {
@@ -52,12 +54,14 @@
 
 	/**
 	 * Brings the day's first deadline into view and focuses it, as a jump link would; a day the page
-	 * doesn't list (beyond a preview) opens the deadlines page there.
+	 * doesn't list (beyond a preview) opens the deadlines page there, with the
+	 * same filters on.
 	 */
 	function jump(iso: string) {
 		const target = document.getElementById(dayAnchor(iso));
 		if (!target) {
-			void goto(resolve(`services/deadlines#${dayAnchor(iso)}`));
+			const kinds = kindSearch(parseKinds(page.url.searchParams.get('kind')));
+			void goto(resolve(`services/deadlines${kinds}#${dayAnchor(iso)}`));
 			return;
 		}
 		const reduced = reducedMotion.current;
@@ -113,11 +117,13 @@
 			{/each}
 		</tbody>
 	</table>
-	<ul class="legend" role="list">
-		{#each tones as tone (tone)}
-			<li><span class={['dot', tone]} aria-hidden="true"></span>{legend[tone]()}</li>
-		{/each}
-	</ul>
+	{#if tones.length > 0}
+		<ul class="legend" role="list">
+			{#each tones as tone (tone)}
+				<li><span class={['dot', tone]} aria-hidden="true"></span>{legend[tone]()}</li>
+			{/each}
+		</ul>
+	{/if}
 </div>
 
 <style>

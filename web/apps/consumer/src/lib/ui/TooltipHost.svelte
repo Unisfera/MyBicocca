@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { isPopoverOpen } from '#lib/ui/popoverOpen.ts';
+	import { followMoves } from './followMoves.ts';
 	import Kbd from './Kbd.svelte';
 	import { roomIn, topHolder } from './topHolder.ts';
 	import { tooltipId, tooltipState } from './tooltip.svelte.ts';
@@ -66,7 +67,17 @@
 				return;
 			}
 		}
-		place(el, shown, holder);
+		const tip = el;
+		place(tip, shown, holder);
+		/* Its control moves without a scroll too: a keyboard that comes up makes the window lower. */
+		let placed = false;
+		return followMoves(
+			() => shown.anchor,
+			() => {
+				if (!placed || tooltipState.moved()) place(tip, shown, holder);
+				placed = true;
+			}
+		);
 	});
 </script>
 

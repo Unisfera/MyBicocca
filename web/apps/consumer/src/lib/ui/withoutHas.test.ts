@@ -53,7 +53,7 @@ it('a row of filters takes no finger drawn up or down: it goes to the page, or t
 	const rows = [
 		['features/map/components/Directory.svelte', '.chips'],
 		['features/elearning/components/catalog/CatalogView.svelte', '.areas'],
-		['features/services/components/DeadlinesPage.svelte', '.filters'],
+		['features/services/components/DeadlineFilters.svelte', '.filters'],
 		['features/calendar/components/CalendarChips.svelte', '.chips'],
 		['features/mensa/components/DishCourses.svelte', '.course-filter']
 	] as const;

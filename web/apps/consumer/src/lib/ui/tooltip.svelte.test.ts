@@ -137,6 +137,21 @@ it('comes with the focus on another button, though no key was heard since the fi
 	await share.remove();
 });
 
+it('goes with a control that moved, hovered or focused, until that is out of sight', async () => {
+	const more = button('Altre azioni');
+	expect(tooltipState.moved()).toBe(false);
+	more.focus();
+	expect(tooltipState.moved()).toBe(true);
+	expect(shown()).toBe('Altre azioni');
+	more.hover();
+	expect(tooltipState.moved()).toBe(true);
+	/* The window became lower, and the control is under its edge. */
+	there = null;
+	expect(tooltipState.moved()).toBe(false);
+	expect(shown()).toBeUndefined();
+	await more.remove();
+});
+
 it('stays with a control the keyboard scrolled to, until that is out of sight', async () => {
 	const more = button('Altre azioni');
 	page.dispatchEvent(new Event('keydown'));

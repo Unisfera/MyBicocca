@@ -39,6 +39,8 @@
 	"map_no_results_body": "Prova con il nome di un edificio (U6, Agorà) o il codice di un’aula (U6-06).",
 	"map_rooms_searching": "Le aule si stanno caricando: per ora cerco solo tra gli edifici.",
 	"map_back_to_buildings": "Edifici",
+	"map_back_to_buildings_hint": "Torna agli edifici",
+	"map_back_to_building": "Torna a {building}",
 	"map_keys_up": "Torna al livello superiore",
 	"map_directions": "Indicazioni",
 	"map_directions_hint": "Indicazioni per {building} su Google Maps",

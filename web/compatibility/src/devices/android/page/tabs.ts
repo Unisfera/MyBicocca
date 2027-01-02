@@ -9,7 +9,7 @@ import type { AndroidSetup, Common, Notes } from '../parts.ts';
 import type { Handles, Reached } from '../start/reached.ts';
 import { afterRebuild, Claims, isDead, openedDocument, ProbeChannel, WebDriverChannel, type PageChannel } from '../page.ts';
 import { tabsOpen, type UiNode } from '../ui.ts';
-import { closeTabs, inNoTab, numbersTabs, TabStuck } from '../closeTabs.ts';
+import { closeTabs, inNoTab, numbersTabs, pagesSaid, tabsBeside, TabStuck } from '../closeTabs.ts';
 import { BACK } from '../keys.ts';
 
 /**
@@ -80,12 +80,32 @@ export class Tabs {
 	/** The tab the driver is on is this device's own; every tab there now is not a new one. */
 	async adoptWindows() {
 		const handles = this.#handles;
-		const [handle, all] = await this.#d.web(async (b) => [await b.getWindowHandle(), await b.getWindowHandles()] as const);
+		const { handle, all, pages } = await this.#onATab();
 		if (handles) handles.main = handles.current = handle;
 		this.#startHandles = new Set(all);
 		this.#known = new Set(all);
-		this.#numbered = numbersTabs(await this.#pages(), handle);
-		if (this.#app?.engine === 'chromium') console.log(`${this.info.browser}'s own list ${this.#numbered ? 'numbers its tabs: a page of its own in no tab is told from them' : 'gives its tabs no numbers: every page counts as a tab'}`);
+		this.#numbered = numbersTabs(pages, handle);
+		if (this.#app?.engine === 'chromium') console.log(`${this.info.browser}'s own list ${this.#numbered ? 'numbers its tabs: a page of its own in no tab is told from them' : 'gives its tabs no numbers: every page counts as a tab: ' + pagesSaid(pages, all)}`);
+	}
+
+	/** The tab the driver is on, taken there first where it is on a page in no tab (`tabsBeside`); with all it has, and the browser's list. */
+	async #onATab(): Promise<{ handle: string; all: string[]; pages: unknown }> {
+		for (const end = Date.now() + 5000; ; await this.#d.sleep(500)) {
+			const [on, all] = await this.#d.web(async (b) => [await b.getWindowHandle(), await b.getWindowHandles()] as const);
+			const pages = await this.#pages();
+			const beside = this.#app?.engine === 'chromium' ? tabsBeside(pages, on, all) : undefined;
+			if (!beside) return { handle: on, all, pages };
+			console.log(`${this.info.browser}: the driver is on ${on}, a page in no tab. ${pagesSaid(pages, all)}`);
+			const [tab] = beside;
+			if (tab) {
+				await this.#d.web((b) => b.switchToWindow(tab));
+				const line = `The driver was on a page ${this.info.browser} keeps in no tab: it went to ${beside.length > 1 ? `the first of ${beside.length} tabs` : 'the tab'}`;
+				console.log(`::notice title=Driver in no tab::${this.info.system}: ${line}`);
+				this.#notes.startNotes.push(line);
+				return { handle: tab, all, pages };
+			}
+			if (Date.now() > end) throw new DeviceDied(`The driver is on a page ${this.info.browser} keeps in no tab, and no tab is among its handles`);
+		}
 	}
 
 	/** What the browser's DevTools socket lists on `/json/list`; undefined where it could not be read. */

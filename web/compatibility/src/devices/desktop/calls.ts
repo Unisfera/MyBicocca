@@ -76,6 +76,15 @@ interface CallWindow {
 	alive(): Promise<boolean>;
 }
 
+/**
+ * Firefox's word for a call it never sent. To find the page a call is for it lists the documents of all its windows
+ * (remote/webdriver-bidi/modules/root/script.sys.mjs, `#getRealmInfos`, from 128 to today), and stumbles over one that
+ * goes at that moment: the page was asked while the tab it had opened took its address (Firefox 128, CI run
+ * 53256142926). That page had not gone, and was not asked: any call may be made again. For getRealms it is this window's
+ * own document that goes: nothing was sent either, and the next look takes the one there then.
+ */
+const NOT_SENT = /"script\.(?:callFunction|getRealms)" failed[\s\S]*TypeError: [^\n]*realm is null/;
+
 /** The calls running in one browser's windows, and the events that end them. */
 export class PageCalls {
 	/**
@@ -100,7 +109,9 @@ export class PageCalls {
 		{ timeout = 30_000, again = false }: CallOptions
 	): Promise<unknown> {
 		const end = Date.now() + timeout;
-		const late = () => Error(`window.__ci.${name} did not answer in ${timeout} ms`);
+		/** What Firefox said as it did not send the call, the last time. */
+		let unsent: unknown;
+		const late = () => Error(`window.__ci.${name} did not answer in ${timeout} ms`, unsent === undefined ? undefined : { cause: unsent });
 		const unloaded = (cause?: unknown) =>
 			Error(
 				`The document unloaded during window.__ci.${name}${cause ? ` (${firstLine(cause)})` : ''}`,
@@ -120,6 +131,11 @@ export class PageCalls {
 					/unexpected alert open:?\s*(?:\{Alert text\s*:\s*)?([^}\n]*)/i
 				);
 				if (alert) throw new DialogOpen(alert[1].trim());
+				if (NOT_SENT.test(String(error))) {
+					unsent = error;
+					await delay(100);
+					continue;
+				}
 				if (error instanceof DeviceDied) {
 					// The browser itself, or only this page's script? A browser that answers is alive.
 					if (await w.alive()) throw late();
